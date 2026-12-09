@@ -13,14 +13,15 @@ def test_main_window_opens_and_closes(tmp_path, monkeypatch):
     monkeypatch.setattr(constants, "SETTINGS_FILE", tmp_path / "settings.json")
     from aud_2_sbd.core import stage_registry
     from aud_2_sbd.ui.main_window import MainWindow
-    from aud_2_sbd.ui.stage_panel import StagePanel
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     w = MainWindow(app)
     w.show()
     app.processEvents()
-    panel = StagePanel()
     for module in stage_registry.REPAIR + stage_registry.LIVE:
-        panel.show_stage(module.SPEC, module.SPEC.defaults())
+        w.cleanup.stage.show_stage(module.SPEC, module.SPEC.defaults())
+        app.processEvents()
+    for mode in ("tracks", "cleanup", "lineup"):
+        w._set_mode(mode)
         app.processEvents()
     w.close()
     app.processEvents()

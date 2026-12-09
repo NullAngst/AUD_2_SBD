@@ -14,16 +14,39 @@ from aud_2_sbd.core import export_dither, source_slots, tag_writer
 
 
 def file_spans(runs, sr):
-    """{file index: (start_frame, end_frame)} on the timeline, from each run's knots and file lengths."""
-    spans = {}
+    """{file index: (start_frame, end_frame)} on the timeline, from each run's knots and file lengths.
+
+    A file normally sits whole inside one run. A cut placed by hand can fall inside a file, so
+    each end of a file is mapped through whichever run covers that moment. Runs that carry
+    file_starts (manual lineup) give each file's start in source time; others are laid end to
+    end from the run's first knot."""
+    files = {}
     for r in runs:
-        kt, kv = np.asarray(r["knots_t"]), np.asarray(r["knots_v"])
-        t = kt[0]
-        for fi, length in zip(r["files"], r["file_lengths"]):
-            v0, v1 = float(np.interp(t, kt, kv)), float(np.interp(t + length, kt, kv))
-            spans[fi] = (int(round(v0 * sr)), int(round(v1 * sr)))
+        starts = r.get("file_starts")
+        t = r["knots_t"][0]
+        for n, (fi, length) in enumerate(zip(r["files"], r["file_lengths"])):
+            start = starts[n] if starts else t
+            files.setdefault(fi, (start, length))
             t += length
+    spans = {}
+    for fi, (start, length) in files.items():
+        v0, v1 = _map(runs, start, at_start=True), _map(runs, start + length, at_start=False)
+        spans[fi] = (int(round(v0 * sr)), int(round(v1 * sr)))
     return spans
+
+
+def _map(runs, t, at_start):
+    """Timeline time of source time t, through the run that covers t (else the nearest run).
+    On a boundary between two runs, a file's start belongs to the run that begins there and its
+    end to the run that ends there."""
+    best, best_d = None, None
+    for r in runs:
+        kt = r["knots_t"]
+        inside = kt[0] <= t < kt[-1] if at_start else kt[0] < t <= kt[-1]
+        d = 0.0 if inside else min(abs(t - kt[0]), abs(t - kt[-1])) + 1e-9
+        if best is None or d < best_d:
+            best, best_d = r, d
+    return float(np.interp(t, best["knots_t"], best["knots_v"]))
 
 
 def _processed(audio, weight, i, j, match_fir):

@@ -1,39 +1,45 @@
-"""Main window: waveform and matrix lanes on top, spectrum in the middle, chain on the left,
-stage controls on the right, transport and meters at the bottom. Draws and calls jobs."""
+"""Main window: mode bar on top (Line up, Clean up, Tracks, Export), the timeline in the middle,
+the inspector for the current mode on the right, transport and meters at the bottom.
+
+Draws and calls jobs. Line up shows track 1 (the timeline) over the source being lined up and
+plays them together through the current pins. Clean up and Tracks show what is heard: the
+repair output, or the built matrix.
+"""
 import copy
 from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QProgressBar,
-                             QPushButton, QScrollArea, QSplitter, QStatusBar, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
+                             QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStatusBar,
+                             QTabWidget, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import (app_settings, export_render, live_chain, original_copy, presets, project_store,
-                            repair_cache, source_slots, speed_estimate, split_markers, stage_azimuth,
-                            stage_param_eq, stage_reference_match, stage_registry, stage_stems, waveform_peaks,
-                            working_file, demucs_external)
+from aud_2_sbd.core import (app_settings, demucs_external, export_render, lane_mix, live_chain, original_copy, presets,
+                            project_store, repair_cache, run_map, source_slots, speed_estimate, split_markers,
+                            stage_azimuth, stage_param_eq, stage_reference_match, stage_registry, stage_stems,
+                            pin_match, sync_pins, waveform_pyramid, working_file)
 from aud_2_sbd.core.undo_history import UndoHistory
-from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, matrix_job, playback_engine,
+from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine,
                             repair_job)
 from aud_2_sbd.ui import themes
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
-from aud_2_sbd.ui.chain_list import ChainList, Legend
+from aud_2_sbd.ui.cleanup_panel import CleanupPanel
 from aud_2_sbd.ui.create_matrix_dialog import CreateMatrixDialog
 from aud_2_sbd.ui.export_dialog import ExportDialog
 from aud_2_sbd.ui.import_dialog import ImportDialog
-from aud_2_sbd.ui.matrix_lanes import MatrixLanes
-from aud_2_sbd.ui.matrix_panel import MatrixPanel
+from aud_2_sbd.ui.lineup_panel import LineupPanel
 from aud_2_sbd.ui.meters import Meters
+from aud_2_sbd.ui.mix_panel import MixPanel
 from aud_2_sbd.ui.new_project_dialog import NewProjectDialog
 from aud_2_sbd.ui.preferences_dialog import PreferencesDialog
 from aud_2_sbd.ui.spectrum_view import SpectrumView
-from aud_2_sbd.ui.split_panel import SplitPanel
-from aud_2_sbd.ui.stage_panel import StagePanel
-from aud_2_sbd.ui.tags_dialog import TagsDialog
-from aud_2_sbd.ui.transport_bar import TransportBar
-from aud_2_sbd.ui.waveform_view import WaveformView
+from aud_2_sbd.ui.timeline_view import TimelineView
+from aud_2_sbd.ui.tracks_panel import TracksPanel
+from aud_2_sbd.ui.transport_bar import TransportBar, clock
+
+MODES = (("lineup", "Line up"), ("cleanup", "Clean up"), ("tracks", "Tracks"))
 
 
 class Bridge(QObject):
@@ -41,6 +47,7 @@ class Bridge(QObject):
     status = pyqtSignal(str)
     done = pyqtSignal(str, object)
     error = pyqtSignal(str, str)
+    pyramid = pyqtSignal(str, object)        # audio path, Pyramid
 
 
 class MainWindow(QMainWindow):
@@ -51,7 +58,7 @@ class MainWindow(QMainWindow):
         self.dark = themes.apply(app, self.settings.get("theme", "System"))
         self.ai_build = stage_stems.available()
         self.setWindowTitle(constants.APP_NAME + (" (AI)" if self.ai_build else ""))
-        self.resize(1400, 900)
+        self.resize(1500, 920)
         self.project = None
         self.folder = None
         self.undo = UndoHistory()
@@ -59,17 +66,30 @@ class MainWindow(QMainWindow):
         self.engine.device = self.settings.get("audio_device")
         self.chain = None
         self.repair_result = None
+        self.result_path = None
         self.report = None
         self.current_stage = None
         self.current_source = 1
         self.delta = None
         self.job = None
         self.reference_firs = {}
+        self.mode = "cleanup"
+        self.pyramids = {}                   # audio path -> Pyramid
+        self.lane_audio = {}                 # source id -> (path, memmap)
+        self.track2 = None                   # source being lined up
+        self.cursors = {0: None, 1: None}    # lane 0 in timeline s, lane 1 in track 2's source s
+        self.active_lane = 0
+        self.match_on = True
+        self.solo = "both"
+        self.mix = None
+        self.lineup_result = {}
+        self.stop_at = None
         self.bridge = Bridge()
         self.bridge.progress.connect(lambda f: self.progress.setValue(int(f * 1000)))
         self.bridge.status.connect(lambda s: self.status_label.setText(s))
         self.bridge.done.connect(self._job_done)
         self.bridge.error.connect(self._job_error)
+        self.bridge.pyramid.connect(self._pyramid_ready)
         self._build_ui()
         self._build_menu()
         self._shortcuts()
@@ -79,78 +99,102 @@ class MainWindow(QMainWindow):
         self.ui_timer = QTimer(self)
         self.ui_timer.timeout.connect(self._tick)
         self.ui_timer.start(33)
+        self._set_mode("cleanup")
 
     # layout
     def _build_ui(self):
         central = QWidget()
         root = QVBoxLayout(central)
         root.setContentsMargins(4, 4, 4, 4)
+
+        bar = QHBoxLayout()
+        self.project_label = QLabel("No project open")
+        self.project_label.setStyleSheet("font-weight: bold;")
+        bar.addWidget(self.project_label)
+        bar.addStretch(1)
+        self.mode_group = QButtonGroup(self)
+        self.mode_buttons = {}
+        for key, label in MODES:
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self._set_mode(k))
+            self.mode_group.addButton(b)
+            self.mode_buttons[key] = b
+            bar.addWidget(b)
+        export = QPushButton("Export")
+        export.setToolTip("Ctrl+E")
+        export.clicked.connect(self.export)
+        bar.addWidget(export)
+        root.addLayout(bar)
+
         split = QSplitter(Qt.Orientation.Horizontal)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        self.chain_list = ChainList()
-        self.chain_list.stage_selected.connect(self._select_stage)
-        self.chain_list.stage_toggled.connect(lambda sid, on: self._param_changed(sid, "enabled", on))
-        self.chain_list.source_changed.connect(self._source_changed)
-        ll.addWidget(self.chain_list, 1)
-        ll.addWidget(Legend())
-        analyze = QPushButton("Analyze")
-        analyze.clicked.connect(self.analyze)
-        ll.addWidget(analyze)
-        split.addWidget(left)
-
-        center = QWidget()
-        cl = QVBoxLayout(center)
-        cl.setContentsMargins(0, 0, 0, 0)
-        self.waveform = WaveformView()
-        self.waveform.dark = self.dark
-        self.waveform.seek.connect(self._seek)
-        self.waveform.loop_changed.connect(self._loop_changed)
-        self.waveform.selection_changed.connect(lambda sel: None)
-        self.waveform.marker_moved.connect(self._marker_moved)
-        cl.addWidget(self.waveform, 2)
-        self.lanes = MatrixLanes()
-        self.lanes.dark = self.dark
-        self.lanes.file_dragged.connect(self._file_dragged)
-        cl.addWidget(self.lanes)
+        vsplit = QSplitter(Qt.Orientation.Vertical)
+        self.timeline = TimelineView()
+        self.timeline.lane_clicked.connect(self._lane_clicked)
+        self.timeline.seek.connect(self._seek)
+        self.timeline.loop_changed.connect(self._loop_changed)
+        self.timeline.marker_moved.connect(self._marker_moved)
+        self.timeline.pin_moved.connect(self._pin_moved)
+        self.timeline.view_changed.connect(lambda: self.transport.set_zoom(self.timeline.zoom_fraction()))
+        vsplit.addWidget(self.timeline)
         self.spectrum = SpectrumView()
         self.spectrum.dark = self.dark
         self.spectrum.band_dragged.connect(self._eq_dragged)
-        cl.addWidget(self.spectrum, 3)
-        split.addWidget(center)
+        vsplit.addWidget(self.spectrum)
+        vsplit.setSizes([560, 260])
+        ll.addWidget(vsplit, 1)
+        self.meters = Meters()
+        ll.addWidget(self.meters)
+        split.addWidget(left)
 
-        self.tabs = QTabWidget()
-        self.panel = StagePanel()
-        self.panel.changed.connect(self._param_changed)
-        self.panel.action.connect(self._stage_action)
-        self.panel.delta_toggled.connect(self._delta_toggled)
-        scroll = QScrollArea()
-        scroll.setWidget(self.panel)
-        scroll.setWidgetResizable(True)
-        self.tabs.addTab(scroll, "Stage")
-        self.splits = SplitPanel()
-        self.splits.changed.connect(self._markers_changed)
-        self.splits.add_at_playhead.connect(self.add_marker)
-        self.splits.remove_marker.connect(self._remove_marker)
-        self.splits.splits_toggled.connect(self._splits_toggled)
-        self.tabs.addTab(self.splits, "Tracks")
-        self.tabs.setMinimumWidth(380)
-        split.addWidget(self.tabs)
-        split.setSizes([240, 760, 400])
+        self.inspector = QStackedWidget()
+        self.lineup_tabs = QTabWidget()
+        self.lineup = LineupPanel()
+        self.lineup.request.connect(self._lineup_request)
+        self.lineup_tabs.addTab(_scroll(self.lineup), "Line up")
+        self.mix_holder = QWidget()
+        QVBoxLayout(self.mix_holder)
+        self.lineup_tabs.addTab(_scroll(self.mix_holder), "Mix")
+        self.inspector.addWidget(self.lineup_tabs)
+        self.cleanup = CleanupPanel()
+        self.cleanup.chain_list.stage_selected.connect(self._select_stage)
+        self.cleanup.chain_list.stage_toggled.connect(lambda sid, on: self._param_changed(sid, "enabled", on))
+        self.cleanup.chain_list.source_changed.connect(self._source_changed)
+        self.cleanup.analyze.clicked.connect(self.analyze)
+        self.cleanup.stage.changed.connect(self._param_changed)
+        self.cleanup.stage.action.connect(self._stage_action)
+        self.cleanup.stage.delta_toggled.connect(self._delta_toggled)
+        self.inspector.addWidget(self.cleanup)
+        self.tracks = TracksPanel()
+        self.tracks.changed.connect(self._markers_changed)
+        self.tracks.add_at_playhead.connect(self.add_marker)
+        self.tracks.add_end_at_playhead.connect(lambda: self._song_end_key(1))
+        self.tracks.remove_marker.connect(self._remove_marker)
+        self.tracks.goto.connect(lambda t: (self._seek(t), self.timeline.center_on(t)))
+        self.tracks.splits_toggled.connect(self._splits_toggled)
+        self.inspector.addWidget(self.tracks)
+        self.inspector.setMinimumWidth(400)
+        split.addWidget(self.inspector)
+        split.setSizes([1060, 440])
         root.addWidget(split, 1)
 
         self.transport = TransportBar()
         self.transport.play_pause.connect(self.play_pause)
         self.transport.stop.connect(self.stop)
+        self.transport.to_start.connect(lambda: (self._seek(0.0), self.timeline.center_on(0.0)))
         self.transport.loop_toggled.connect(self._loop_toggled)
         self.transport.ab_toggled.connect(self._ab_toggled)
         self.transport.bypass_toggled.connect(lambda v: setattr(self.engine, "bypass", v))
         self.transport.level_match_toggled.connect(lambda v: setattr(self.engine, "level_match", v))
+        self.transport.solo_changed.connect(self._solo_changed)
+        self.transport.zoom_changed.connect(self.timeline.set_zoom_fraction)
+        self.transport.zoom_fit.connect(self.timeline.zoom_to_fit)
         root.addWidget(self.transport)
-        self.meters = Meters()
-        root.addWidget(self.meters)
         self.setCentralWidget(central)
+
         sb = QStatusBar()
         self.status_label = QLabel("Start with File > New project or File > Create Matrix.")
         self.progress = QProgressBar()
@@ -167,8 +211,8 @@ class MainWindow(QMainWindow):
         m = self.menuBar()
         f = m.addMenu("&File")
         for label, fn, key in (("New project...", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
-                               ("Create Matrix...", self.create_matrix, None), ("Tags and info file...", self.edit_tags, None),
-                               ("Export...", self.export, "Ctrl+E"), ("Save preset...", self.save_preset, None)):
+                               ("Create Matrix...", self.create_matrix, None), ("Export...", self.export, "Ctrl+E"),
+                               ("Save preset...", self.save_preset, None)):
             a = QAction(label, self)
             if key:
                 a.setShortcut(QKeySequence(key))
@@ -196,9 +240,18 @@ class MainWindow(QMainWindow):
         h.addAction(about)
 
     def _shortcuts(self):
-        for key, fn in (("Space", self.play_pause), ("B", lambda: self.transport.ab_btn.toggle()),
-                        ("L", lambda: self.transport.loop_btn.toggle()), ("M", self.add_marker),
-                        ("D", self._toggle_delta_key), ("P", self._pin_at_playhead)):
+        keys = (("Space", self.play_pause), ("B", lambda: self.transport.ab_btn.toggle()),
+                ("L", lambda: self.transport.loop_btn.toggle()), ("M", self.add_marker),
+                ("D", self._toggle_delta_key), ("1", lambda: self._pin_key(1)), ("2", lambda: self._pin_key(2)),
+                ("Shift+1", lambda: self._song_end_key(1)), ("!", lambda: self._song_end_key(1)),
+                ("Shift+2", lambda: self._song_end_key(2)), ("@", lambda: self._song_end_key(2)),
+                ("[", lambda: self._nudge(-1.0)), ("]", lambda: self._nudge(1.0)),
+                ("Shift+[", lambda: self._nudge("-s")), ("{", lambda: self._nudge("-s")),
+                ("Shift+]", lambda: self._nudge("+s")), ("}", lambda: self._nudge("+s")),
+                ("+", lambda: self.timeline.zoom(0.5)), ("=", lambda: self.timeline.zoom(0.5)),
+                ("-", lambda: self.timeline.zoom(2.0)), ("Z", self.timeline.zoom_to_fit),
+                ("Home", lambda: (self._seek(0.0), self.timeline.center_on(0.0))))
+        for key, fn in keys:
             QShortcut(QKeySequence(key), self, activated=fn)
 
     # jobs
@@ -234,6 +287,26 @@ class MainWindow(QMainWindow):
         if self.repair_timer.property("pending"):
             self.repair_timer.setProperty("pending", False)
             self.repair_timer.start(50)
+
+    # modes
+    def _set_mode(self, mode):
+        matrix = bool(self.project and self.project.get("matrix"))
+        if mode == "lineup" and not matrix:
+            mode = "cleanup"
+        self.mode_buttons["lineup"].setVisible(matrix)
+        self.mode_buttons[mode].setChecked(True)
+        previous, self.mode = self.mode, mode
+        self.inspector.setCurrentIndex({"lineup": 0, "cleanup": 1, "tracks": 2}[mode])
+        self.transport.set_mode(mode)
+        self.spectrum.setVisible(mode == "cleanup")
+        if not self.project:
+            return
+        if mode == "lineup":
+            self.engine.pause()
+            self._show_mix_panel()
+            self._load_lanes()
+        elif previous == "lineup" or self.timeline.lanes == [] or mode != previous:
+            self._show_result_lane()
 
     # project lifecycle
     def new_project(self):
@@ -312,22 +385,29 @@ class MainWindow(QMainWindow):
         app_settings.add_recent(self.settings, self.folder)
         app_settings.save(self.settings)
         self.setWindowTitle(f"{self.project['name']} - {constants.APP_NAME}")
+        self.project_label.setText(self.project["name"] + ("  (matrix)" if self.project.get("matrix") else ""))
         self.undo = UndoHistory()
-        self.chain_list.set_sources(self.project["sources"], self.project.get("matrix"))
+        self.pyramids, self.lane_audio, self.mix = {}, {}, None
+        self.timeline.lanes = []
+        self.cleanup.chain_list.set_sources(self.project["sources"], self.project.get("matrix"))
         self.current_source = 1
+        nxt = source_slots.next_to_align(self.project) if self.project.get("matrix") else None
+        others = self.project["sources"][1:]
+        self.track2 = nxt["id"] if nxt else (others[0]["id"] if others else None)
         self._refresh_chain_list()
         self._rebuild_chain()
-        self.splits.set_markers(self.project["markers"], self.project.get("splits_enabled"))
-        self._update_lanes()
+        self._refresh_tracks()
         self._render_repair()
+        matrix = bool(self.project.get("matrix"))
+        self._set_mode("lineup" if matrix and not matrix_job.output_path(self.project) else "cleanup")
 
     def _refresh_chain_list(self, statuses=None):
         if not self.project:
             return
         src = project_store.source(self.project, self.current_source)
-        self.chain_list.rebuild(src.get("repair"), self.project.get("live"), statuses or {}, self.ai_build)
+        self.cleanup.chain_list.rebuild(src.get("repair"), self.project.get("live"), statuses or {}, self.ai_build)
 
-    # repair and playback sources
+    # repair render and what is heard
     def _schedule_repair(self):
         if self.job is not None and self.job[0] == "repair":
             self.job[1].cancel()
@@ -339,12 +419,11 @@ class MainWindow(QMainWindow):
         if not self.project:
             return
         if self.job is not None:
-            # another job is running: render once it finishes, no message box for a knob turn
             self.repair_timer.setProperty("pending", True)
             return
         project = copy.deepcopy(self.project)
         folder, settings = self.folder, self.settings
-        first = self.engine.pos if self.engine.length else None
+        first = self.engine.pos if self.engine.length and self.mode != "lineup" else None
         sid = self.current_source if project.get("matrix") else 1
         self._preview()
         self._run("repair", lambda ctx: (sid, repair_job.run(ctx, folder, project, sid, settings, first)),
@@ -352,63 +431,471 @@ class MainWindow(QMainWindow):
 
     def _preview(self):
         """Loop region (or 30 s at the playhead) through the repair stages in memory, heard right away."""
-        if not self.project or not self.engine.length or self.project.get("matrix"):
+        if not self.project or not self.engine.length or self.project.get("matrix") or self.mode == "lineup":
             return
         sr = self.project["sample_rate"]
         start = self.engine.loop[0] / sr if self.engine.loop else self.engine.pos / sr
         secs = (self.engine.loop[1] - self.engine.loop[0]) / sr if self.engine.loop else constants.PREVIEW_SECONDS
         project, folder = copy.deepcopy(self.project), self.folder
 
-        def work():
+        def work(_ctx):
             try:
                 arr = repair_job.preview(folder, project, 1, start, min(secs, 120.0), self.settings)
                 self.engine.set_preview(int(start * sr), arr)
             except Exception:  # noqa: BLE001 - preview is best effort; the full render follows anyway
                 pass
-        job_runner.start(lambda ctx: work(), job_runner.JobContext())
+        job_runner.start(work, job_runner.JobContext())
 
     def _done_repair(self, result):
         sid, res = result
         self.repair_result = res
         statuses = {k: "cached" for k in res["stages"]}
         self._refresh_chain_list(statuses)
+        self.status_label.setText("Repair render done.")
+        if self.mode != "lineup":
+            self._show_result_lane()
+
+    def _result_path(self):
         if self.project.get("matrix"):
             out = matrix_job.output_path(self.project)
             if out:
-                self._load_audio(out)
-            elif sid == 1:
-                self._load_audio(res["output"])
-            self.status_label.setText("Repair render done.")
+                return out
+        if self.repair_result:
+            return self.repair_result["output"]
+        return None
+
+    def _show_result_lane(self):
+        """Clean up and Tracks: one lane with what is heard."""
+        path = self._result_path()
+        self.engine.set_chain(self.chain)
+        if not path:
+            self.timeline.set_lanes([{"name": "Result", "info": ["Rendering..."], "pyramid": None,
+                                      "sr": self.project["sample_rate"], "runs": None}], 1.0)
             return
-        self._load_audio(res["output"])
-        self.status_label.setText("Repair render done.")
+        self._load_audio(path)
 
     def _load_audio(self, path):
         sr = self.project["sample_rate"]
         processed = working_file.open_read(path)
         original = working_file.open_read(import_job.working_path(project_store.cache_dir(self.folder), 1))
         pos = self.engine.pos
+        self.result_path = str(path)
         self.engine.set_sources(processed, original, sr)
+        self.engine.set_chain(self.chain)
         self.engine.seek(pos)
         if self.delta and self.delta[1] == "repair":
             self._apply_delta()
-        mins, maxs = waveform_peaks.compute(processed)
-        self.waveform.set_peaks(mins, maxs, processed.shape[0] / sr)
-        self.waveform.joins = [r.get("start_frame", 0) / sr for r in self.project["sources"][0]["files"][1:]] \
-            if not self.project.get("matrix") else []
-        self.waveform.markers = self.project["markers"]
-        self.waveform.update()
+        label = "Matrix" if self.project.get("matrix") and str(path) == str(matrix_job.output_path(self.project)) \
+            else "Result"
+        lane = {"name": label, "info": ["What you hear", f"{processed.shape[0] / sr / 60:.1f} min"],
+                "pyramid": self.pyramids.get(str(path)), "sr": sr, "runs": None, "active": True}
+        self.timeline.set_lanes([lane], processed.shape[0] / sr)
+        self._refresh_overlays()
+        if lane["pyramid"] is None:
+            self._build_pyramid(path, processed)
+
+    def _build_pyramid(self, path, audio):
+        cache = self._pyramid_cache(path)
+
+        def work(_ctx):
+            pyr = waveform_pyramid.Pyramid.build(audio, cache)
+            self.bridge.pyramid.emit(str(path), pyr)
+        job_runner.start(work, job_runner.JobContext())
+
+    def _pyramid_cache(self, path):
+        p = Path(path)
+        st = p.stat()
+        return project_store.cache_dir(self.folder) / "peaks" / f"{p.stem}_{st.st_size}_{int(st.st_mtime)}.npz"
+
+    def _pyramid_ready(self, path, pyr):
+        self.pyramids[path] = pyr
+        if self.mode != "lineup" and path == self.result_path and self.timeline.lanes:
+            self.timeline.update_lane(0, pyramid=pyr)
 
     def _rebuild_chain(self):
         if not self.project or not self.project.get("sample_rate"):
             return
         ctx = {"reference_fir": self.reference_firs.get("live")}
         self.chain = live_chain.build(self.project.get("live"), self.project["sample_rate"], ctx)
-        self.engine.set_chain(self.chain)
+        if self.mode != "lineup":
+            self.engine.set_chain(self.chain)
         if self.chain.errors:
             self.status_label.setText("Some live stages are off: " + "; ".join(f"{k}: {v}" for k, v in self.chain.errors.items()))
 
-    # stage selection and editing
+    # Line up
+    def _show_mix_panel(self):
+        lay = self.mix_holder.layout()
+        while lay.count():
+            w = lay.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        panel = MixPanel(self.project, self.dark)
+        panel.request.connect(self._matrix_request)
+        lay.addWidget(panel)
+
+    def _load_lanes(self):
+        """Repair-render track 1 and track 2 if needed, and build their waveforms, then show them."""
+        if self.track2 is None:
+            return
+        ids = [1, self.track2]
+        if all(sid in self.lane_audio and self.lane_audio[sid][0] in self.pyramids for sid in ids):
+            self._show_lanes()
+            return
+        folder, project, settings = self.folder, copy.deepcopy(self.project), self.settings
+
+        def work(ctx):
+            out = {}
+            for k, sid in enumerate(ids):
+                ctx.status(f"Preparing Source {sid} for lining up")
+                audio, path = matrix_job.source_audio(ctx, folder, project, sid, settings,
+                                                      sub=lambda f, k=k: ctx.progress((k + f * 0.7) / len(ids)))
+                pyr = waveform_pyramid.Pyramid.build(audio, self._pyramid_cache(path))
+                out[sid] = (str(path), audio, pyr)
+            return out
+        self._run("lanes", work, "Preparing the lanes")
+
+    def _done_lanes(self, out):
+        for sid, (path, audio, pyr) in out.items():
+            self.lane_audio[sid] = (path, audio)
+            self.pyramids[path] = pyr
+        if self.mode == "lineup":
+            self._show_lanes()
+
+    def _lane_runs(self, sid):
+        return lineup_job.runs_for(self.project, sid)
+
+    def _show_lanes(self):
+        sr = self.project["sample_rate"]
+        s1 = project_store.source(self.project, 1)
+        s2 = project_store.source(self.project, self.track2)
+        p1, a1 = self.lane_audio[1]
+        p2, a2 = self.lane_audio[self.track2]
+        r1, r2 = self._lane_runs(1), self._lane_runs(self.track2)
+        total = max(run_map.end_time(r1, a1.shape[0] / sr), run_map.end_time(r2, a2.shape[0] / sr), 1.0)
+        self.timeline.set_lanes([self._lane(1, s1, p1, r1, 0), self._lane(self.track2, s2, p2, r2, 1)], total)
+        self.mix = lane_mix.LaneMix(sr, int(total * sr))
+        self.mix.add(a1, r1)
+        self.mix.add(a2, r2)
+        self._solo_changed(self.solo)
+        pos = self.engine.pos
+        self.engine.set_sources(self.mix, None, sr)
+        self.engine.set_chain(None)
+        self.engine.seek(min(pos, int(total * sr) - 1))
+        self.lineup.set_sources(self.project["sources"], self.track2)
+        self._refresh_lineup()
+
+    def _lane(self, sid, src, path, runs, index):
+        sr = self.project["sample_rate"]
+        state = src.get("lineup") or sync_pins.new_state()
+        if index == 0:
+            # lane 1 draws through Source 1's own time; its pins and ends are kept in timeline time
+            def src_t(v):
+                return float(run_map.to_source(runs, np.array([v]))[0]) if runs else v
+            pins = [(src_t(p["t1"]), i + 1, p["t2"] is not None) for i, p in
+                    enumerate((project_store.source(self.project, self.track2).get("lineup") or {}).get("pairs", []))
+                    if p["t1"] is not None]
+            info = ["Track 1, the timeline", f"Source 1 ({src['type']})"]
+            cursor = None if self.cursors[0] is None else src_t(self.cursors[0])
+            ends = [src_t(t) for t in src.get("track_ends", [])]
+        else:
+            pins = [(p["t2"], i + 1, p["t1"] is not None) for i, p in enumerate(state["pairs"]) if p["t2"] is not None]
+            info = [f"Source {sid} ({src['type']})"] + self._lane_info(src, runs)
+            cursor = self.cursors[1]
+            ends = list(src.get("track_ends", []))
+        trim = src.get("trim") or {}
+        return {"name": f"{'1' if index == 0 else '2'}. {src['type']}", "info": info,
+                "pyramid": self.pyramids.get(path), "sr": sr, "runs": runs, "cursor": cursor, "pins": pins,
+                "ends": ends, "trim": (trim.get("start"), trim.get("end")) if trim and index == 1 else None,
+                "active": self.active_lane == index}
+
+    def _lane_info(self, src, runs):
+        if not runs:
+            return ["Not lined up", "Shown from 0:00"]
+        r = runs[0]
+        speed = (r["knots_v"][-1] - r["knots_v"][0]) / max(r["knots_t"][-1] - r["knots_t"][0], 1e-9)
+        state = "Locked" if src.get("confirmed") else "Lined up, not locked"
+        return [f"Starts at {clock(r['knots_v'][0], ms=True)}", f"Speed {(speed - 1) * 100:+.4f}%", state]
+
+    def _refresh_lineup(self):
+        """After any pin, end mark or trim: recompute, redraw both lanes, update the mix and panel."""
+        if self.track2 is None or 1 not in self.lane_audio or self.track2 not in self.lane_audio:
+            return
+        res = lineup_job.solve(self.project, self.track2) if sync_pins.complete_pairs(
+            lineup_job.state(project_store.source(self.project, self.track2))) else \
+            {"pairs": 0, "segments": [], "problems": [], "runs": []}
+        open_ = sync_pins.open_pair(lineup_job.state(project_store.source(self.project, self.track2)))
+        if open_ is not None and not res["problems"]:
+            res["problems"] = [f"Pin {open_[0] + 1} still needs its track {open_[1]} side"]
+        self.lineup_result = res
+        project_store.save(self.folder, self.project)
+        s1 = project_store.source(self.project, 1)
+        s2 = project_store.source(self.project, self.track2)
+        r1, r2 = self._lane_runs(1), self._lane_runs(self.track2)
+        p1, p2 = self.lane_audio[1][0], self.lane_audio[self.track2][0]
+        self.timeline.lanes = [self._lane(1, s1, p1, r1, 0), self._lane(self.track2, s2, p2, r2, 1)]
+        if self.mix is not None:
+            sr = self.project["sample_rate"]
+            self.mix.set_runs(0, r1)
+            self.mix.set_runs(1, r2)
+            total = max(run_map.end_time(r1, self.lane_audio[1][1].shape[0] / sr),
+                        run_map.end_time(r2, self.lane_audio[self.track2][1].shape[0] / sr), 1.0)
+            if int(total * sr) > self.mix.shape[0]:
+                self.mix.shape = (int(total * sr), 2)
+                self.timeline.total = total
+            self.engine.seek(self.engine.pos)          # drop audio queued under the old lineup
+        self.lineup.set_sources(self.project["sources"], self.track2)
+        self.lineup.show_result(s2, res, lambda t: clock(t, ms=True))
+        self._refresh_overlays()
+
+    def _refresh_overlays(self):
+        self.timeline.markers = self.project.get("markers", [])
+        self.timeline.guidelines = lineup_job.guidelines(self.project) if self.project.get("matrix") else []
+        self.timeline.update()
+
+    def _lane_clicked(self, lane, t, t_src):
+        if not self.project:
+            return
+        if self.mode != "lineup":
+            self._seek(t)
+            return
+        self.active_lane = lane
+        sid = 1 if lane == 0 else self.track2
+        runs = self._lane_runs(sid)
+        if not np.isfinite(t_src):
+            self.status_label.setText("That spot is outside this source.")
+            return
+        if lane == 0:
+            v = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
+            self.cursors[0] = v
+            self._seek(v)
+        else:
+            self.cursors[1] = t_src
+            v = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
+            if np.isfinite(v):
+                self._seek(v)
+        self._refresh_lineup()
+
+    def _pin_key(self, lane):
+        if self.mode == "lineup":
+            self._lineup_request("pin", {"lane": lane})
+
+    def _song_end_key(self, lane):
+        if not self.project:
+            return
+        if self.mode == "lineup":
+            self._lineup_request("end", {"lane": lane})
+        elif lane == 1:
+            self.undo.record(self.project)
+            lineup_job.add_song_end(self.project, 1, self.engine.pos / self.project["sample_rate"])
+            self._markers_changed()
+
+    def _nudge(self, amount):
+        if self.mode == "lineup":
+            self._lineup_request("nudge", {"amount": amount})
+
+    def _lineup_request(self, action, args):
+        if not self.project or self.track2 is None:
+            return
+        src2 = project_store.source(self.project, self.track2)
+        state = lineup_job.state(src2)
+        sr = self.project["sample_rate"]
+        if action == "pick":
+            if args.get("source_id") and args["source_id"] != self.track2:
+                self.track2 = args["source_id"]
+                self.cursors[1] = None
+                self._load_lanes()
+            return
+        if action == "match":
+            self.match_on = args["on"]
+            return
+        if action in ("pin", "end"):
+            lane = args["lane"]
+            t = self.cursors[lane - 1]
+            if t is None:
+                self.status_label.setText(f"Click lane {lane} first, on the hit you want.")
+                return
+            self.undo.record(self.project)
+            if action == "pin":
+                i = sync_pins.add_pin(state, lane, t)
+                pair = state["pairs"][i]
+                if self.match_on and pair["t1"] is not None and pair["t2"] is not None:
+                    self._match_pin(state, i)
+            else:
+                lineup_job.add_song_end(self.project, 1 if lane == 1 else self.track2, t)
+                self._refresh_tracks()
+            self._refresh_lineup()
+        elif action == "nudge":
+            lane = self.active_lane
+            if self.cursors[lane] is None:
+                return
+            step = args["amount"] / 1000 if isinstance(args["amount"], float) else \
+                (1 if args["amount"] == "+s" else -1) / sr
+            self.cursors[lane] = max(0.0, self.cursors[lane] + step)
+            self._refresh_lineup()
+            self.timeline.center_on(self.cursors[0] if lane == 0 else
+                                    float(run_map.to_timeline(self._lane_runs(self.track2),
+                                                              np.array([self.cursors[1]]))[0]))
+        elif action in ("goto_pin", "move_pin", "delete_pin"):
+            i = args["index"]
+            if i >= len(state["pairs"]):
+                return
+            pair = state["pairs"][i]
+            if action == "goto_pin":
+                self.cursors = {0: pair["t1"], 1: pair["t2"]}
+                if pair["t1"] is not None:
+                    self._seek(pair["t1"])
+                    self.timeline.center_on(pair["t1"])
+            else:
+                self.undo.record(self.project)
+                if action == "move_pin":
+                    for lane in (1, 2):
+                        if self.cursors[lane - 1] is not None:
+                            sync_pins.move_pin(state, i, lane, self.cursors[lane - 1])
+                else:
+                    del state["pairs"][i]
+            self._refresh_lineup()
+        elif action == "trim":
+            self.undo.record(self.project)
+            which = args["which"]
+            if which == "clear":
+                lineup_job.set_trim(self.project, self.track2, start="clear", end="clear")
+            elif self.cursors[1] is None:
+                self.status_label.setText("Click lane 2 where the show starts or ends first.")
+                return
+            else:
+                lineup_job.set_trim(self.project, self.track2, **{which: self.cursors[1]})
+            self._refresh_lineup()
+        elif action == "auto_place":
+            folder, project, settings, sid = self.folder, self.project, self.settings, self.track2
+            self._run("matrix_place", lambda ctx: matrix_job.place(ctx, folder, project, sid, settings),
+                      f"Placing Source {sid} automatically")
+        elif action == "auto_drift":
+            if not src2.get("runs"):
+                QMessageBox.information(self, "Line up", "Add a sync pin pair (or use Auto place) first.")
+                return
+            folder, project, settings, sid = self.folder, self.project, self.settings, self.track2
+            self._run("matrix_track", lambda ctx: lineup_job.auto_drift(ctx, folder, project, sid, settings),
+                      f"Following drift for Source {sid}")
+        elif action == "lock":
+            if not src2.get("runs"):
+                QMessageBox.information(self, "Line up", "Line this source up first.")
+                return
+            lineup_job.lock(self.folder, self.project, self.track2)
+            self.lineup.set_sources(self.project["sources"], self.track2)
+            self._refresh_lineup()
+            nxt = source_slots.next_to_align(self.project)
+            self.status_label.setText(f"Source {self.track2} locked." +
+                                      (f" Next: Source {nxt['id']}." if nxt else " Every source is locked: build it in Mix."))
+        elif action == "reopen":
+            source_slots.reopen(self.project, self.track2)
+            project_store.save(self.folder, self.project)
+            self.lineup.set_sources(self.project["sources"], self.track2)
+            self._refresh_lineup()
+
+    def _match_pin(self, state, i):
+        """Move track 2's side of pair i to where the music best matches track 1's side."""
+        sr = self.project["sample_rate"]
+        pair = state["pairs"][i]
+        others = [(p["t1"], p["t2"]) for k, p in enumerate(state["pairs"])
+                  if k != i and p["t1"] is not None and p["t2"] is not None]
+        speed = None
+        if others:
+            # the speed near this pin from the lineup without it
+            near = min(others, key=lambda p: abs(p[1] - pair["t2"]))
+            far = [p for p in others if p is not near]
+            ref = min(far, key=lambda p: abs(p[1] - pair["t2"])) if far else None
+            if ref and abs(ref[1] - near[1]) > 1.0:
+                speed = (ref[0] - near[0]) / (ref[1] - near[1])
+            else:
+                speed = lineup_job.default_speed(project_store.source(self.project, self.track2))
+        # track 1 is drawn through Source 1's own time; the match reads Source 1's audio
+        r1 = self._lane_runs(1)
+        t1_src = float(run_map.to_source(r1, np.array([pair["t1"]]))[0]) if r1 else pair["t1"]
+        self.app.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            t2, sp, n = pin_match.refine(self.lane_audio[1][1], t1_src, self.lane_audio[self.track2][1],
+                                         pair["t2"], sr, speed)
+        finally:
+            self.app.restoreOverrideCursor()
+        if n < constants.PIN_MATCH_MIN_WINDOWS:
+            self.status_label.setText(f"Pin {i + 1}: the music around here did not match clearly, so the pin "
+                                      "stays where you clicked. Listen and nudge if needed, or pin a louder spot.")
+            return
+        moved = (t2 - pair["t2"]) * 1000
+        pair["t2"] = t2
+        self.cursors[1] = t2
+        if speed is None and sp:
+            state["speed_hint"] = sp
+        extra = f" Speed from this pin: {(sp - 1) * 100:+.2f}%." if speed is None and sp else ""
+        self.status_label.setText(f"Pin {i + 1}: track 2 side moved {moved:+.1f} ms to match track 1 "
+                                  f"({n} one-second windows agree).{extra}")
+
+    def _pin_moved(self, lane, index, t_src):
+        if self.mode != "lineup" or self.track2 is None:
+            return
+        state = lineup_job.state(project_store.source(self.project, self.track2))
+        pins_on_lane = [i for i, p in enumerate(state["pairs"]) if p[f"t{lane + 1}"] is not None]
+        if index >= len(pins_on_lane):
+            return
+        self.undo.record(self.project)
+        if lane == 0:
+            runs = self._lane_runs(1)
+            t_src = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
+        sync_pins.move_pin(state, pins_on_lane[index], lane + 1, t_src)
+        self._refresh_lineup()
+
+    def _solo_changed(self, which):
+        self.solo = which
+        if self.mix is not None:
+            self.mix.set_gains({"1": (1.0, 0.0), "2": (0.0, 1.0), "both": (0.5, 0.5)}[which])
+            self.engine.seek(self.engine.pos)
+
+    def _matrix_request(self, action, args):
+        folder, settings, project = self.folder, self.settings, self.project
+        sid = args.get("source_id")
+        if action == "gaps":
+            self._run("matrix_gaps", lambda ctx: matrix_job.measure_master_gaps(ctx, folder, project, settings),
+                      "Measuring gaps between Source 1 files")
+        elif action == "modes":
+            project["matrix_settings"]["blend_modes"] = args["modes"]
+        elif action == "layer":
+            project_store.source(project, sid)["layer"] = args["layer"]
+        elif action == "crossover":
+            project["matrix_settings"]["crossover"] = {"points_hz": args["points_hz"], "band_sources": args["band_sources"]}
+        elif action == "gap_range":
+            if self.timeline.selection:
+                project["matrix_settings"].setdefault("gap_ranges", []).append(list(self.timeline.selection))
+            else:
+                QMessageBox.information(self, "Mix", "Shift+drag on the timeline over the stretch first.")
+        elif action == "steady":
+            ms = project["matrix_settings"]
+            ms["steady_override"] = args["source_id"] is not None
+            ms["steady_source"] = args["source_id"]
+        elif action == "build":
+            self._run("matrix_build", lambda ctx: matrix_job.build(ctx, folder, project, settings)["output"],
+                      "Building the matrix")
+            return
+        project_store.save(folder, project)
+
+    def _done_matrix_place(self, _):
+        if self.mode == "lineup":
+            self._show_lanes()
+        self.status_label.setText("Placed automatically. Check it by ear, then pin where it is off.")
+
+    def _done_matrix_track(self, drift):
+        if self.mode == "lineup":
+            self._show_lanes()
+        self.status_label.setText(f"Drift followed: {drift.get('confident_pct')}% of windows locked on.")
+
+    def _done_matrix_gaps(self, _):
+        self._show_mix_panel()
+
+    def _done_matrix_build(self, out):
+        self.status_label.setText("Matrix built. Clean up and Tracks now play it.")
+        self._set_mode("cleanup")
+        self._load_audio(out)
+
+    # Clean up: stages
     def _source_changed(self, sid):
         self.current_source = sid
         self._refresh_chain_list()
@@ -420,21 +907,16 @@ class MainWindow(QMainWindow):
         if not self.project:
             return
         if stage_id == "matrix":
-            panel = MatrixPanel(self.project, self.dark)
-            panel.request.connect(self._matrix_request)
-            self.panel.show_widget(panel)
-            self.tabs.setCurrentIndex(0)
+            self._set_mode("lineup")
+            self.lineup_tabs.setCurrentIndex(1)
             return
         module = stage_registry.by_id(stage_id)
         store = self._store_for(module)
         values = stage_registry.values(store, module)
-        note = ""
-        if self.chain and stage_id in self.chain.errors:
-            note = self.chain.errors[stage_id]
-        self.panel.show_stage(module.SPEC, values, note)
+        note = self.chain.errors.get(stage_id, "") if self.chain else ""
+        self.cleanup.stage.show_stage(module.SPEC, values, note)
         if module.SPEC.id == "param_eq":
             self._sync_eq_handles(values)
-        self.tabs.setCurrentIndex(0)
 
     def _store_for(self, module):
         if module.SPEC.tier == "live":
@@ -459,9 +941,12 @@ class MainWindow(QMainWindow):
             if stage_id == "param_eq":
                 self._sync_eq_handles(stage_registry.values(store, module))
         else:
-            self.chain_list.set_status(stage_id, "rendering")
+            self.cleanup.chain_list.set_status(stage_id, "rendering")
             if key == "enabled":
                 self._refresh_chain_list()
+            if self.project.get("matrix") and stage_id == "speed":
+                self.status_label.setText("Speed changes move this source's lineup pins: re-check it in Line up.")
+            self.lane_audio.pop(self.current_source, None)
             self._schedule_repair()
 
     def _sync_eq_handles(self, values):
@@ -473,8 +958,8 @@ class MainWindow(QMainWindow):
         self._param_changed("param_eq", f"band{idx}_hz", round(hz, 1))
         self._param_changed("param_eq", f"band{idx}_gain_db", round(gain, 1))
         if self.current_stage == "param_eq":
-            self.panel.set_value(f"band{idx}_hz", round(hz, 1))
-            self.panel.set_value(f"band{idx}_gain_db", round(gain, 1))
+            self.cleanup.stage.set_value(f"band{idx}_hz", round(hz, 1))
+            self.cleanup.stage.set_value(f"band{idx}_gain_db", round(gain, 1))
 
     def _stage_action(self, stage_id, action):
         sr = self.project["sample_rate"] if self.project else 0
@@ -489,20 +974,20 @@ class MainWindow(QMainWindow):
                     QMessageBox.information(self, "Speed", "Choose a reference recording first.")
                     return
 
-                def work(ctx):
+                def work(_ctx):
                     from aud_2_sbd.core import input_decode
                     r = input_decode.decode_to_array(ref, sr, 2)
                     return speed_estimate.from_reference(src_audio, sr, r, sr)
                 self._run("speed", work, "Measuring speed against the reference")
             else:
-                self._run("speed", lambda ctx: speed_estimate.from_tuning(src_audio, sr), "Estimating tuning")
+                self._run("speed", lambda _ctx: speed_estimate.from_tuning(src_audio, sr), "Estimating tuning")
         elif stage_id == "azimuth":
             path = self._stage_input_path("azimuth")
-            self._run("azimuth", lambda ctx: stage_azimuth.detect(working_file.open_read(path), sr), "Measuring azimuth")
+            self._run("azimuth", lambda _ctx: stage_azimuth.detect(working_file.open_read(path), sr), "Measuring azimuth")
         elif stage_id == "noise":
-            sel = self.waveform.selection
+            sel = self.timeline.selection
             if not sel:
-                QMessageBox.information(self, "Noise", "Shift+drag on the waveform over a stretch that is only noise.")
+                QMessageBox.information(self, "Noise", "Shift+drag on the timeline over a stretch that is only noise.")
                 return
             self._param_changed("noise", "profile_start_s", round(sel[0], 3))
             self._param_changed("noise", "profile_end_s", round(sel[1], 3))
@@ -514,7 +999,7 @@ class MainWindow(QMainWindow):
                 return
             proc = self.engine.processed
 
-            def work(ctx):
+            def work(_ctx):
                 from aud_2_sbd.core import input_decode
                 r = input_decode.decode_to_array(ref, sr, 2)
                 f, db = stage_reference_match.curve(proc, r, sr, sr, values)
@@ -573,10 +1058,9 @@ class MainWindow(QMainWindow):
     def _apply_delta(self):
         self.engine.delta_stage = None
         if self.delta is None:
-            out = (matrix_job.output_path(self.project) if self.project.get("matrix") else None) \
-                or (self.repair_result or {}).get("output")
-            if out:
-                self._load_audio(out)
+            path = self._result_path()
+            if path and self.mode != "lineup":
+                self._load_audio(path)
             return
         sid, tier = self.delta
         if tier == "live":
@@ -584,7 +1068,8 @@ class MainWindow(QMainWindow):
         elif self.repair_result and sid in self.repair_result["stages"]:
             before = working_file.open_read(self._stage_input_path(sid))
             after = working_file.open_read(self.repair_result["stages"][sid])
-            self.engine.processed = playback_engine.DiffArray(before, after)
+            self.engine.set_sources(playback_engine.DiffArray(before, after), self.engine.original,
+                                    self.project["sample_rate"])
 
     def _toggle_delta_key(self):
         if self.current_stage and self.current_stage != "matrix":
@@ -611,6 +1096,7 @@ class MainWindow(QMainWindow):
     def _seek(self, seconds):
         if self.project:
             self.engine.seek(int(seconds * self.project["sample_rate"]))
+            self.timeline.set_playhead(seconds)
 
     def _loop_changed(self, loop):
         if not self.project:
@@ -626,20 +1112,33 @@ class MainWindow(QMainWindow):
     def _loop_toggled(self, on):
         if not on:
             self.engine.set_loop(None, None)
-        elif self.waveform.loop:
-            self._loop_changed(self.waveform.loop)
+        elif self.timeline.loop:
+            self._loop_changed(self.timeline.loop)
 
     def _ab_toggled(self, original):
         if original and self.engine.level_match:
             self.engine.update_ab_gain()
         self.engine.ab_original = original
 
+    def play_span(self, start_s, seconds):
+        """Play a stretch and stop after it (export's title check)."""
+        self._seek(start_s)
+        self.timeline.center_on(start_s)
+        if not self.engine.playing:
+            self.play_pause()
+        self.stop_at = start_s + seconds
+
     def _tick(self):
         if not self.project or not self.engine.length:
             return
         sr = self.project["sample_rate"]
         pos = self.engine.pos / sr
-        self.waveform.set_position(pos)
+        if self.stop_at is not None and pos >= self.stop_at:
+            self.stop_at = None
+            self.engine.pause()
+        self.timeline.follow = self.engine.playing
+        if self.engine.playing or abs(self.timeline.playhead - pos) > 1e-3:
+            self.timeline.set_playhead(pos)
         self.transport.set_position(pos, self.engine.length / sr)
         self.transport.set_playing(self.engine.playing)
         note = self.engine.watchdog()
@@ -650,9 +1149,10 @@ class MainWindow(QMainWindow):
             self.engine.last_error = None
         if self.engine.playing:
             self.meters.update_from(self.engine.meter_out)
-            self.spectrum.feed(self.engine.spectrum_in, self.engine.spectrum_out, sr)
+            if self.mode == "cleanup":
+                self.spectrum.feed(self.engine.spectrum_in, self.engine.spectrum_out, sr)
 
-    # markers
+    # tracks
     def add_marker(self):
         if not self.project:
             return
@@ -662,20 +1162,46 @@ class MainWindow(QMainWindow):
 
     def _remove_marker(self, idx):
         self.undo.record(self.project)
-        split_markers.remove(self.project["markers"], idx)
+        markers = self.project["markers"]
+        m = markers[idx]
+        if m.get("from_end"):
+            # a marker made from a song end goes away with that end mark
+            for src in self.project["sources"]:
+                ends = src.get("track_ends") or []
+                for k, t in enumerate(list(ends)):
+                    v = t if src["id"] == 1 else lineup_job.to_timeline(self.project, src["id"], t)
+                    if v is not None and abs(v - m["t"]) <= constants.TRACK_END_MERGE_S:
+                        ends.pop(k)
+                        break
+            lineup_job.refresh_markers(self.project)
+        else:
+            split_markers.remove(markers, idx)
         self._markers_changed()
 
     def _marker_moved(self, idx, t):
         self.undo.record(self.project)
+        m = self.project["markers"][idx]
+        m.pop("from_end", None)            # moved by hand: it is the user's marker now
         split_markers.move(self.project["markers"], idx, t)
         self._markers_changed()
 
     def _markers_changed(self):
         split_markers.renumber(self.project["markers"])
         project_store.save(self.folder, self.project)
-        self.splits.set_markers(self.project["markers"], self.project.get("splits_enabled"))
-        self.waveform.markers = self.project["markers"]
-        self.waveform.update()
+        self._refresh_tracks()
+        self._refresh_overlays()
+
+    def _refresh_tracks(self):
+        if not self.project:
+            return
+        early = {}
+        if self.project.get("matrix"):
+            ends = lineup_job.song_ends(self.project)
+            for i, m in enumerate(self.project["markers"]):
+                for e in ends:
+                    if abs(e["t"] - m["t"]) <= constants.TRACK_END_MERGE_S and e["early"]:
+                        early[i] = e["early"]
+        self.tracks.set_markers(self.project["markers"], self.project.get("splits_enabled"), early)
 
     def _splits_toggled(self, on):
         if self.project:
@@ -695,17 +1221,17 @@ class MainWindow(QMainWindow):
         project_store.save(self.folder, self.project)
         self._rebuild_chain()
         self._refresh_chain_list()
-        if self.current_stage:
+        if self.current_stage and self.current_stage != "matrix":
             self._select_stage(self.current_stage)
         self._markers_changed()
-        self._schedule_repair()
+        if self.mode == "lineup":
+            self._refresh_lineup()
+        else:
+            self._schedule_repair()
 
     # analysis
     def analyze(self):
-        if not self.engine.length:
-            return
-        path = matrix_job.output_path(self.project) if self.project.get("matrix") else None
-        path = path or (self.repair_result or {}).get("output")
+        path = self._result_path() if self.project else None
         if not path:
             return
         sr = self.project["sample_rate"]
@@ -713,9 +1239,6 @@ class MainWindow(QMainWindow):
 
     def _done_analyze(self, report):
         self.report = report
-        self.waveform.clips = report.get("clip_regions", [])
-        self.waveform.dropouts = report.get("dropouts_long", [])
-        self.waveform.update()
         self.spectrum.markers = [r["hz"] for r in report.get("resonances", [])]
         d = AnalyzeDialog(report, self)
         d.apply_suggestion.connect(self._apply_suggestion)
@@ -743,7 +1266,7 @@ class MainWindow(QMainWindow):
         self._refresh_chain_list()
         self.status_label.setText(f"Applied: {s['title']}")
 
-    # matrix
+    # matrix project creation
     def create_matrix(self):
         d = CreateMatrixDialog(self)
         if not d.exec():
@@ -770,130 +1293,22 @@ class MainWindow(QMainWindow):
                 import_job.run(sub, folder, project, i, s["paths"], "join")
         self._run("import", work, "Importing sources")
 
-    def _matrix_request(self, action, args):
-        folder, settings = self.folder, self.settings
-        project = self.project
-        sid = args.get("source_id")
-        if action == "place":
-            self._run("matrix_place", lambda ctx: matrix_job.place(ctx, folder, project, sid, settings),
-                      f"Placing Source {sid}")
-        elif action == "track":
-            self._run("matrix_track", lambda ctx: matrix_job.track(ctx, folder, project, sid, settings),
-                      f"Tracking drift for Source {sid}")
-        elif action == "confirm":
-            if not project_store.source(project, sid).get("runs"):
-                QMessageBox.information(self, "Matrix", "Place this source first.")
-                return
-            matrix_job.confirm(folder, project, sid)
-            self._matrix_refresh()
-        elif action == "reopen":
-            source_slots.reopen(project, sid)
-            project_store.save(folder, project)
-            self._matrix_refresh()
-        elif action == "pin":
-            src = project_store.source(project, sid)
-            src.setdefault("pins", []).append({"timeline_s": args["timeline_s"], "source_t": args["source_t"]})
-            project_store.save(folder, project)
-            self.status_label.setText("Pin added. Track drift again to apply it.")
-        elif action == "clear_pins":
-            project_store.source(project, sid)["pins"] = []
-            project_store.save(folder, project)
-        elif action == "gaps":
-            self._run("matrix_gaps", lambda ctx: matrix_job.measure_master_gaps(ctx, folder, project, settings),
-                      "Measuring gaps between Source 1 files")
-        elif action == "modes":
-            project["matrix_settings"]["blend_modes"] = args["modes"]
-            project_store.save(folder, project)
-        elif action == "layer":
-            project_store.source(project, sid)["layer"] = args["layer"]
-            project_store.save(folder, project)
-        elif action == "crossover":
-            project["matrix_settings"]["crossover"] = {"points_hz": args["points_hz"], "band_sources": args["band_sources"]}
-            project_store.save(folder, project)
-        elif action == "gap_range":
-            if self.waveform.selection:
-                project["matrix_settings"].setdefault("gap_ranges", []).append(list(self.waveform.selection))
-                project_store.save(folder, project)
-        elif action == "steady":
-            ms = project["matrix_settings"]
-            ms["steady_override"] = args["source_id"] is not None
-            ms["steady_source"] = args["source_id"]
-            project_store.save(folder, project)
-        elif action == "build":
-            self._run("matrix_build", lambda ctx: matrix_job.build(ctx, folder, project, settings)["output"],
-                      "Building the matrix")
-
-    def _matrix_refresh(self):
-        self._update_lanes()
-        if self.current_stage == "matrix":
-            self._select_stage("matrix")
-
-    def _done_matrix_place(self, _):
-        self._matrix_refresh()
-        self.status_label.setText("Placed. Check each file, drag any that landed wrong, then Track drift.")
-
-    def _done_matrix_track(self, drift):
-        self._matrix_refresh()
-        self.status_label.setText(f"Drift tracked: {drift.get('confident_pct')}% of windows locked. Confirm when it looks right.")
-
-    def _done_matrix_gaps(self, gaps):
-        self._matrix_refresh()
-
-    def _done_matrix_build(self, out):
-        self._load_audio(out)
-        self._matrix_refresh()
-        self.status_label.setText("Matrix built.")
-
-    def _file_dragged(self, sid, idx, start):
-        src = project_store.source(self.project, sid)
-        src.setdefault("overrides", {})[str(idx)] = start
-        project_store.save(self.folder, self.project)
-        self._matrix_request("place", {"source_id": sid})
-
-    def _pin_at_playhead(self):
-        if self.project and self.project.get("matrix"):
-            self.status_label.setText(f"Playhead at {self.engine.pos / self.project['sample_rate']:.3f} s. "
-                                      f"Enter it in the Matrix stage's sync pin fields.")
-
-    def _update_lanes(self):
-        if not self.project or not self.project.get("matrix"):
-            self.lanes.set_data([], 1)
-            return
-        lanes = []
-        end = 1.0
-        master_runs = matrix_job.master_runs(self.project) if self.project["sources"][0]["files"] else []
-        files = []
-        for r in master_runs:
-            t = r["knots_v"][0]
-            for fi, length in zip(r["files"], r["file_lengths"]):
-                files.append((fi, t, t + length, True))
-                t += length
-        lanes.append({"id": 1, "type": self.project["sources"][0]["type"], "files": files, "pins": []})
-        for s in self.project["sources"][1:]:
-            fl = [(p["index"], p["start"], p["end"], p.get("confident", True)) for p in s.get("placements") or []]
-            lanes.append({"id": s["id"], "type": s["type"], "files": fl,
-                          "pins": [p["timeline_s"] for p in s.get("pins", [])]})
-        for lane in lanes:
-            for _, a, b, _ in lane["files"]:
-                end = max(end, b)
-        self.lanes.set_data(lanes, end)
-
-    # tags, export, presets, preferences
-    def edit_tags(self):
-        if not self.project:
-            return
-        d = TagsDialog(self.project, self)
-        if d.exec():
-            self.undo.record(self.project)
-            d.apply_to(self.project)
-            project_store.save(self.folder, self.project)
-
+    # export
     def export(self):
         if not self.project:
             return
-        d = ExportDialog(self.project, self)
+        if self.mode == "lineup":
+            self._set_mode("tracks")
+        total = self.engine.length / self.project["sample_rate"] if self.engine.length else 0.0
+        d = ExportDialog(self.project, total, self)
+        d.play_from.connect(self.play_span)
+        d.stop_playback.connect(lambda: (self.engine.pause(), setattr(self, "stop_at", None)))
         if not d.exec():
             return
+        self.undo.record(self.project)
+        d.apply_to(self.project)
+        project_store.save(self.folder, self.project)
+        self._markers_changed()
         opts = d.values()
         name = project_store.safe_name(opts["name"])
         ext = ".flac" if opts["format"] == "FLAC" else ".wav"
@@ -914,6 +1329,7 @@ class MainWindow(QMainWindow):
     def _done_export(self, written):
         QMessageBox.information(self, "Export", "Written:\n" + "\n".join(str(p) for p in written))
 
+    # presets and preferences
     def _fill_presets(self):
         self.preset_menu.clear()
         for name, preset in presets.all_presets().items():
@@ -948,9 +1364,9 @@ class MainWindow(QMainWindow):
             d.apply_to(self.settings)
             app_settings.save(self.settings)
             self.dark = themes.apply(self.app, self.settings["theme"])
-            for w in (self.waveform, self.spectrum, self.lanes):
-                w.dark = self.dark
-                w.update()
+            self.spectrum.dark = self.dark
+            self.spectrum.update()
+            self.timeline.update()
             self.engine.stop()
             self.engine.device = self.settings.get("audio_device")
 
@@ -964,11 +1380,9 @@ class MainWindow(QMainWindow):
     def _test_demucs(self, cfg, dialog):
         dialog.test_result.setText("Running...")
         model = self.settings.get("demucs", {}).get("model", "htdemucs")
-
-        def work(ctx):
-            return demucs_external.test(cfg["command"], cfg["env"], model)
         self._demucs_dialog = dialog
-        self._run("demucs_test", work, "Testing external Demucs")
+        self._run("demucs_test", lambda _ctx: demucs_external.test(cfg["command"], cfg["env"], model),
+                  "Testing external Demucs")
 
     def _done_demucs_test(self, r):
         text = (f"{'Worked' if r['ok'] else 'Failed'}: {r['seconds']:.1f} s for 10 s of audio "
@@ -981,3 +1395,11 @@ class MainWindow(QMainWindow):
         if self.job:
             self.job[1].cancel()
         super().closeEvent(e)
+
+
+def _scroll(widget):
+    s = QScrollArea()
+    s.setWidget(widget)
+    s.setWidgetResizable(True)
+    return s
+

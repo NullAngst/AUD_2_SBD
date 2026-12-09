@@ -1,5 +1,19 @@
 # Changes
 
+2026.12.09 - UX overhaul
+
+* New window: one timeline with an overview strip, zoom from the whole show down to single samples, and modes along the top (Line up, Clean up, Tracks, Export)
+* Line up shows track 1 over the source being lined up and plays them together through the current lineup
+* Sync pin track 1 / track 2 (keys 1 and 2): pins pair up in either order, and track 2 redraws lined up after each pair
+* Pin matching: track 2's side of a completed pair moves to where the music matches track 1, within 30 ms; the first pin also finds the speed
+* Mark end track 1 / track 2 (Shift+1, Shift+2): song ends per source, drawn as guide lines and used as export split points; early cuts are flagged
+* Trim track 2 at the cursor, nudge by 1 ms or one sample, auto place and auto drift as helpers, lock per source
+* Export opens on the show's tags, then the tracks with "Verify each title", then render settings
+* Drift tracking and pin matching measure delays with GCC-PHAT in place of plain cross-correlation
+* Snap to transient tried and removed
+
+Reasons for changes: the first interface did not make lining up sources understandable, had no trim and not enough zoom, and export never asked for tags or titles. GCC-PHAT: on the test pair, the offset left after automatic lineup dropped from 2.16 ms median to 0.14 ms, and pins from clicks up to 20 ms off land within 0.11 ms median. Snapping each click to its own nearest attack made pins worse (15 ms median against 2 ms), since an audience tape and a soundboard show the same hit differently.
+
 2026.12.09 - Playback fix
 
 * The live chain runs in its own render thread, about 0.35 s ahead of the speakers; the audio callback only copies finished audio
