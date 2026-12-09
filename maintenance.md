@@ -29,7 +29,11 @@ A check to run every couple of months. Most of it is making sure the things AUD_
 
 The build runs on `ubuntu-22.04` on purpose: an AppImage only starts on systems with a glibc at least as new as the one it was built on, and 22.04 has an older one than most desktops. GitHub retires old runner images. When 22.04 gets a retirement date on the GitHub Actions runner-images page, move both entries in `.github/workflows/build.yml` to the next LTS, and note in changes.md and the README that the minimum glibc went up.
 
-## 4. Updating
+## 4. Check the checkout step
+
+This repository uses SHA-256 commit IDs. When the workflows were written, `actions/checkout` initialized a SHA-1 repository and failed with "couldn't find remote ref", so both workflows check out with plain git in the "Check out (SHA-256 repository)" step. Leave it alone while it works. If GitHub changes how the workflow token authenticates git, that step is where it breaks: the error will be a 401 or 403 on the fetch line.
+
+## 5. Updating
 
 - Bump `APP_VERSION` in `aud_2_sbd/constants.py`. A new release bumps the minor version (1.0.0 to 1.1.0).
 - Add an entry to changes.md in the usual format.
