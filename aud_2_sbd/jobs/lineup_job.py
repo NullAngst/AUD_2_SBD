@@ -23,7 +23,11 @@ def source_length(project, src):
 
 
 def default_speed(src):
-    """Speed from automatic placement, for a lineup with one pin pair only."""
+    """Speed for a lineup with one pin pair only: from matching the first pin's music, else from
+    automatic placement, else 1.0."""
+    hint = (src.get("lineup") or {}).get("speed_hint")
+    if hint:
+        return float(hint)
     speeds = [p.get("speed") for p in src.get("placements") or [] if p and p.get("speed")]
     return float(np.median(speeds)) if speeds else 1.0
 
@@ -36,10 +40,14 @@ def solve(project, source_id):
     res = sync_pins.solve(state(src), sum(lengths), lengths, default_speed(src),
                           trim=(trim.get("start"), trim.get("end")) if trim else None)
     if res["pairs"]:
-        src["runs"] = res["runs"]
-        src["runs_tracked"] = None
-        src["needs_recheck"] = True
-        src["confirmed"] = False if source_id != 1 else True
+        if res["runs"] != src.get("runs"):
+            # the lineup changed: drift followed for the old one no longer applies, and a locked
+            # source needs another listen before it goes into the matrix
+            src["runs"] = res["runs"]
+            src["runs_tracked"] = None
+            if source_id != 1 and src.get("confirmed"):
+                src["confirmed"] = False
+                src["needs_recheck"] = True
     elif src.get("runs") and trim and any(r.get("manual") for r in src["runs"]):
         src["runs"] = sync_pins.clip_runs(src["runs"], trim.get("start"), trim.get("end"))
     return res

@@ -1,76 +1,30 @@
-"""Matrix stage controls: line up one source at a time (place, track drift, confirm), sync pins,
-master gaps, blend modes, per-source layer settings, and the steady clock."""
-import math
-
+"""Mix: how the lined-up sources combine. Master gaps, blend modes, each source's layer settings,
+crossover, the steady clock, and Build matrix. Lining sources up is the Line up panel's job."""
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                             QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                             QPushButton, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import source_slots
-from aud_2_sbd.ui.drift_graph import DriftGraph
 
 
-class MatrixPanel(QWidget):
+class MixPanel(QWidget):
     request = pyqtSignal(str, dict)     # action name, arguments
 
     def __init__(self, project, dark=False, parent=None):
         super().__init__(parent)
         self.project = project
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("<b>Matrix</b>"))
-        nxt = source_slots.next_to_align(project)
-        self.status = QLabel(f"Next to line up: Source {nxt['id']}" if nxt else "Every source is confirmed. Build the matrix.")
-        lay.addWidget(self.status)
-
+        lay.addWidget(QLabel("<b>Mix</b>"))
+        locked = [x for x in project["sources"][1:] if x.get("confirmed")]
+        lay.addWidget(QLabel(f"{len(locked)} of {len(project['sources']) - 1} sources locked."))
         pick = QHBoxLayout()
+        pick.addWidget(QLabel("Layer settings for"))
         self.source = QComboBox()
-        for s in project["sources"][1:]:
-            state = "confirmed" if s.get("confirmed") else ("re-check" if s.get("needs_recheck") else "not lined up")
-            self.source.addItem(f"Source {s['id']} ({s['type']}, {state})", s["id"])
-        if nxt:
-            self.source.setCurrentIndex(self.source.findData(nxt["id"]))
+        for x in project["sources"][1:]:
+            self.source.addItem(f"Source {x['id']} ({x['type']})", x["id"])
         self.source.currentIndexChanged.connect(self._show_source)
         pick.addWidget(self.source, 1)
         lay.addLayout(pick)
-
-        grid = QGridLayout()
-        for k, (label, action) in enumerate((("1. Place files", "place"), ("2. Track drift", "track"),
-                                             ("3. Confirm", "confirm"), ("Reopen", "reopen"))):
-            b = QPushButton(label)
-            b.clicked.connect(lambda _=False, a=action: self.request.emit(a, {"source_id": self.source.currentData()}))
-            grid.addWidget(b, k // 2, k % 2)
-        lay.addLayout(grid)
-
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["File", "Start (s)", "Speed vs master", "Match", "Fit error", "Gap to next"])
-        self.table.horizontalHeader().setStretchLastSection(True)
-        lay.addWidget(self.table)
-        self.drift_label = QLabel("")
-        lay.addWidget(self.drift_label)
-        self.graph = DriftGraph()
-        self.graph.dark = dark
-        lay.addWidget(self.graph)
-
-        pins = QGroupBox("Sync pin")
-        pf = QGridLayout(pins)
-        self.pin_master = QDoubleSpinBox()
-        self.pin_master.setRange(0, 1e6)
-        self.pin_master.setDecimals(3)
-        self.pin_master.setSuffix(" s on timeline")
-        self.pin_source = QDoubleSpinBox()
-        self.pin_source.setRange(0, 1e6)
-        self.pin_source.setDecimals(3)
-        self.pin_source.setSuffix(" s in source")
-        add_pin = QPushButton("Add pin")
-        add_pin.clicked.connect(lambda: self.request.emit("pin", {"source_id": self.source.currentData(),
-                                                                   "timeline_s": self.pin_master.value(),
-                                                                   "source_t": self.pin_source.value()}))
-        clear_pins = QPushButton("Clear pins")
-        clear_pins.clicked.connect(lambda: self.request.emit("clear_pins", {"source_id": self.source.currentData()}))
-        for k, w in enumerate((self.pin_master, self.pin_source, add_pin, clear_pins)):
-            pf.addWidget(w, k // 2, k % 2)
-        lay.addWidget(pins)
 
         gaps = QPushButton("Measure gaps between Source 1 files")
         gaps.setToolTip("For a master in parts (video parts, tape flips): a later source that plays through a gap sets it.")
@@ -118,7 +72,7 @@ class MatrixPanel(QWidget):
         bf.addRow("Crossover at", self.xo_point)
         bf.addRow("Below from", self.xo_low)
         bf.addRow("Above from", self.xo_high)
-        gap_btn = QPushButton("Mark waveform selection as missing from Source 1")
+        gap_btn = QPushButton("Mark the Shift+drag selection as missing from Source 1")
         gap_btn.clicked.connect(lambda: self.request.emit("gap_range", {}))
         bf.addRow(gap_btn)
         lay.addWidget(blend)
@@ -162,24 +116,6 @@ class MatrixPanel(QWidget):
         s = self._src()
         if s is None:
             return
-        pl = s.get("placements") or []
-        self.table.setRowCount(len(pl))
-        for r, p in enumerate(pl):
-            f = s["files"][p["index"]]["original"] if p["index"] < len(s["files"]) else str(p["index"])
-            speed = (p["speed"] - 1) * 100
-            cells = [f, f"{p['start']:.3f}", f"{abs(speed):.3f}% {'slow' if speed < 0 else 'fast'}",
-                     f"{p['score']:.2f} (next {p['next_best']:.2f})" + ("" if p.get("confident") else " CHECK"),
-                     "-" if not math.isfinite(p.get("residual_ms", float("nan"))) else f"{p['residual_ms']:.1f} ms",
-                     f"{p.get('gap_to_next_ms', 0):.1f} ms" if "gap_to_next_ms" in p else ""]
-            for c, text in enumerate(cells):
-                self.table.setItem(r, c, QTableWidgetItem(text))
-        d = s.get("drift") or {}
-        if d:
-            self.drift_label.setText(f"Drift after tracking: spread {d.get('std_ms')} ms, range {d.get('range_ms')} ms, "
-                                     f"{d.get('confident_pct')}% of windows locked")
-        else:
-            self.drift_label.setText("")
-        self.graph.set_drift(d)
         lay = s.get("layer", {})
         for w in (self.layer_on, self.layer_level, self.layer_hp, self.layer_delay):
             w.blockSignals(True)

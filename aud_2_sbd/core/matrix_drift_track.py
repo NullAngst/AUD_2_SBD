@@ -1,15 +1,19 @@
 """Follow drift between a placed source and the reference already on the timeline.
 
 Envelope placement is good to about 10 to 15 ms, which is fine for finding where a file goes
-and not for layering: tested, the AUD wandered up to 40 ms from the SBD before this step and
-3.6 ms after. Most 1 s windows in crowd noise have no confident lock, so interpolation between
-confident windows is the normal case.
+and not for layering: tested, the AUD wandered up to 40 ms from the SBD before this step. Each
+one-second window's delay comes from GCC-PHAT (core/gcc_phat.py): plain cross-correlation latched
+onto tonal peaks and scattered by several milliseconds; with the phase transform windows agree
+within a fraction of a millisecond while the band plays. Windows that do not lock on (crowd noise,
+silence) are skipped and the curve is interpolated between the ones that do. Scores are 1 for a
+window that locked on and 0 for one that did not.
 """
 import numpy as np
 from scipy import signal
 from scipy.ndimage import median_filter
 
 from aud_2_sbd import constants
+from aud_2_sbd.core import gcc_phat
 
 
 def track(reference, moving, coverage, sr, window_s=constants.TRACK_WINDOW_S, hop_s=constants.TRACK_HOP_S,
@@ -39,19 +43,12 @@ def track(reference, moving, coverage, sr, window_s=constants.TRACK_WINDOW_S, ho
             if s - r < 0 or s + w + r > len(ref) or cov[s:s + w].mean() < 0.99:
                 continue
             seg = mov[s:s + w]
-            e = float(seg @ seg)
-            if e < 1e-12:
+            if float(seg @ seg) < 1e-12:
                 continue
-            cc = signal.correlate(ref[s - r:s + w + r], seg, mode="valid")
-            j = int(np.argmax(cc))
-            d = 0.0
-            if 0 < j < len(cc) - 1:
-                den = cc[j - 1] - 2 * cc[j] + cc[j + 1]
-                d = 0.5 * (cc[j - 1] - cc[j + 1]) / den if den else 0.0
-            nrm = cc[j] / np.sqrt(e * float(ref[s - r + j:s - r + j + w] @ ref[s - r + j:s - r + j + w]) + 1e-20)
+            lag, locked = gcc_phat.delay(ref[s - r:s + w + r], seg, sr, r)
             times.append((st + w / 2) / sr)
-            offs.append((j + d - r) / sr)
-            scores.append(float(nrm))
+            offs.append(lag / sr)
+            scores.append(1.0 if locked else 0.0)
         if progress:
             progress(min((c0 + len(group)) / len(starts), 1.0))
     return np.array(times), np.array(offs), np.array(scores)

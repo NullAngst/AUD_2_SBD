@@ -50,7 +50,7 @@ class ChainList(QWidget):
         for m in stage_registry.repair_stages(ai_build):
             self._item(m.SPEC, stage_registry.values(repair_values, m).get("enabled"), statuses.get(m.SPEC.id, "stale"))
         if self.matrix:
-            it = QListWidgetItem("Matrix")
+            it = QListWidgetItem("Matrix: mix and build (in Line up)")
             it.setData(Qt.ItemDataRole.UserRole, "matrix")
             self.list.addItem(it)
         self._header("Live (heard instantly)")

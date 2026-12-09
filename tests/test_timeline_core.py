@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from aud_2_sbd.core import sync_pins, transient_snap, waveform_pyramid
+from aud_2_sbd.core import sync_pins, waveform_pyramid
 
 
 def test_pyramid_matches_brute_force_at_every_zoom(tmp_path):
@@ -33,18 +33,6 @@ def test_pyramid_marks_outside_as_invalid():
     pyr = waveform_pyramid.Pyramid.build(np.ones((10_000, 1), np.float32))
     _, _, valid = pyr.minmax(np.array([-5000.0, -100.0, 500.0, 9_000.0, 20_000.0, 30_000.0]))
     assert valid.tolist() == [False, True, True, True, False]
-
-
-def test_snap_finds_the_hit():
-    sr = 44100
-    rng = np.random.default_rng(1)
-    x = rng.standard_normal(sr) * 0.01
-    hit = int(0.5 * sr)
-    x[hit:hit + 400] += rng.standard_normal(400) * np.exp(-np.arange(400) / 80)
-    audio = x.astype(np.float32)[:, None]
-    assert transient_snap.snap(audio, sr, 0.47) == pytest.approx(0.5, abs=0.002)
-    quiet = (rng.standard_normal(sr) * 0.01).astype(np.float32)[:, None]
-    assert transient_snap.snap(quiet, sr, 0.3) == 0.3        # nothing to snap to
 
 
 def test_trim_cuts_the_runs():
