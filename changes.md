@@ -3,8 +3,9 @@
 2026.12.09 - Build fix
 
 * Both workflows check out the repository with plain git, initialized for SHA-256
+* Checks run on ubuntu-22.04, the same image as the builds
 
-Reasons for changes: the repository uses SHA-256 commit IDs, and actions/checkout created a SHA-1 repository, so every job failed at checkout with "couldn't find remote ref".
+Reasons for changes: the repository uses SHA-256 commit IDs, and actions/checkout created a SHA-1 repository, so every job failed at checkout with "couldn't find remote ref". ubuntu-latest moved to 26.04, and that image had no Ubuntu apt archive configured, so the Checks job could not install ffmpeg or the Qt libraries.
 
 2026.12.09 - First release (1.0.0)
 

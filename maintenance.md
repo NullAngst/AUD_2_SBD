@@ -27,7 +27,7 @@ A check to run every couple of months. Most of it is making sure the things AUD_
 
 ## 3. Check the runner image
 
-The build runs on `ubuntu-22.04` on purpose: an AppImage only starts on systems with a glibc at least as new as the one it was built on, and 22.04 has an older one than most desktops. GitHub retires old runner images. When 22.04 gets a retirement date on the GitHub Actions runner-images page, move both entries in `.github/workflows/build.yml` to the next LTS, and note in changes.md and the README that the minimum glibc went up.
+The build and the checks run on `ubuntu-22.04` on purpose: an AppImage only starts on systems with a glibc at least as new as the one it was built on, and 22.04 has an older one than most desktops. GitHub retires old runner images. When 22.04 gets a retirement date on the GitHub Actions runner-images page, move both entries in `.github/workflows/build.yml` and the one in `checks.yml` to the next LTS, and note in changes.md and the README that the minimum glibc went up.
 
 ## 4. Check the checkout step
 

@@ -8,7 +8,9 @@ on:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # same image as the AppImage builds, so checks run on the system the builds use
+    # (ubuntu-latest moved to 26.04, whose image shipped without the Ubuntu apt archive)
+    runs-on: ubuntu-22.04
     steps:
       - name: Check out (SHA-256 repository)
         # actions/checkout initializes a SHA-1 repository, which cannot hold this repository's
