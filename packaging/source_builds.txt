@@ -1,0 +1,5 @@
+# Packages the build may compile from source when the build machine has no wheel for them.
+# Everything else must install from a wheel, so a missing wheel fails the build instead of
+# compiling Qt or other large code on the runner.
+# Format: <package> <flavors, comma separated>   then an optional # comment
+sphn ai    # Demucs dependency; upstream has no Linux aarch64 wheels. Rust, needs cargo and libopus-dev

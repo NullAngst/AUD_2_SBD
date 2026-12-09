@@ -6,7 +6,8 @@ A check to run every couple of months. Most of it is making sure the things AUD_
 
 1. Open the Actions tab and look at the last Checks run on main. If it is older than a month, push any small change (or re-run it) so it runs against current packages.
 2. If it fails, read which step:
-   - **Python packages**: a package dropped a wheel for the newest Python. Find the package in the log, check its PyPI page for the Python versions it supports, and wait or swap it. If nothing else works, set `python-version` in `.github/workflows/checks.yml` and `build.yml` to the last working version for now, and put it back to `"3.x"` once the wheel exists.
+   - **Pick Python**: `packaging/pick_python.sh` picks the newest Python that `setup-python` offers on that runner and that every package has a wheel for. It prints why it skipped each newer version, so the log names the package holding things back. Nothing to fix unless it finds no version at all; then a package dropped its Linux wheels, and the fix is in that package's PyPI page or in `requirements.txt`. If it says it could not reach a package index, re-run the job.
+   - **Python packages**: everything installs from wheels only (`--only-binary`). A failure here that Pick Python did not predict means a wheel was pulled between the two steps. Re-run.
    - **LSP Plugins**: the release asset names changed. Look at the latest release on the lsp-plugins GitHub page and fix the `-Linux-<arch>.7z` match in `packaging/fetch_lsp.sh`.
    - **Tests, `test_lsp_parameter_names_exist`**: LSP renamed a parameter. The error names it. Load the plugin in Python (`pedalboard.load_plugin(path, plugin_name=...)`) and print `list(plugin.parameters)` to find the new name, then fix it in the matching `aud_2_sbd/core/stage_*.py`. The plugin names themselves live in `aud_2_sbd/constants.py`.
    - **Tests, matrix**: something changed in numpy or scipy behavior. `tests/test_matrix_alignment.py` is the one that matters most: it rebuilds a 1.75% fast source with tape wobble and room noise, and must recover the speed within 50 ppm and the offset within 1 ms.
@@ -27,13 +28,17 @@ A check to run every couple of months. Most of it is making sure the things AUD_
 
 ## 3. Check the runner image
 
-The build and the checks run on `ubuntu-22.04` on purpose: an AppImage only starts on systems with a glibc at least as new as the one it was built on, and 22.04 has an older one than most desktops. GitHub retires old runner images. When 22.04 gets a retirement date on the GitHub Actions runner-images page, move both entries in `.github/workflows/build.yml` and the one in `checks.yml` to the next LTS, and note in changes.md and the README that the minimum glibc went up.
+The x86_64 build and the checks run on `ubuntu-22.04`, and the aarch64 build on `ubuntu-24.04-arm`, on purpose: an AppImage only starts on systems with a glibc at least as new as the one it was built on, and 22.04 has an older one than most desktops. aarch64 sits on 24.04 because PyQt6 only publishes aarch64 wheels for glibc 2.39 and up; when PyQt6 raises that, the aarch64 runner has to follow, and the README's glibc line with it. GitHub retires old runner images. When 22.04 gets a retirement date on the GitHub Actions runner-images page, move both entries in `.github/workflows/build.yml` and the one in `checks.yml` to the next LTS, and note in changes.md and the README that the minimum glibc went up.
 
 ## 4. Check the checkout step
 
 This repository uses SHA-256 commit IDs. When the workflows were written, `actions/checkout` initialized a SHA-1 repository and failed with "couldn't find remote ref", so both workflows check out with plain git in the "Check out (SHA-256 repository)" step. Leave it alone while it works. If GitHub changes how the workflow token authenticates git, that step is where it breaks: the error will be a 401 or 403 on the fetch line.
 
-## 5. Updating
+## 5. Check the source builds
+
+`packaging/source_builds.txt` lists the packages allowed to compile on the runner when they have no wheel there. Today that is `sphn` (a Demucs dependency with no Linux aarch64 wheels), which the aarch64 AI build compiles with Rust in about two minutes. Look at its PyPI page: once it ships `manylinux_*_aarch64` wheels, delete its line. If the aarch64 AI job fails while compiling it, the log shows the Rust error, most often a missing system library that belongs in the "System packages" step of `build.yml`.
+
+## 6. Updating
 
 - Bump `APP_VERSION` in `aud_2_sbd/constants.py`. A new release bumps the minor version (1.0.0 to 1.1.0).
 - Add an entry to changes.md in the usual format.

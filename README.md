@@ -6,7 +6,7 @@ It fixes the usual audience tape problems: blown out or missing bass, blown out 
 
 ## Prerequisites
 
-- A 64-bit Linux desktop, x86_64 or aarch64.
+- A 64-bit Linux desktop, x86_64 or aarch64. The x86_64 AppImages need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later). The aarch64 AppImages need glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and later), since that is the oldest glibc PyQt6 builds its aarch64 wheels for. Check yours with `ldd --version`.
 - ALSA, which every desktop has. PipeWire and PulseAudio both work through it.
 - For the X11 session only: `libxcb-cursor0` (or whichever name your distro uses, `xcb-util-cursor` on openSUSE and Arch). Wayland needs nothing extra.
 - A few GB free per hour of audio for the repair cache in `~/.cache/AUD_2_SBD/`.
@@ -103,7 +103,7 @@ python3 tools/check_reference_pair.py aud.flac sbd.flac
 
 ## Building the AppImage yourself
 
-`bash build_appimage.sh x86_64 standard` (or `aarch64`, or `ai`). It needs cmake, a C compiler, patchelf, 7z, the ALSA headers and libsndfile on the build machine. Each step is its own script in `packaging/`, and `build_appimage.sh` runs them in order. Everything it pulls (ffmpeg, LSP Plugins, PortAudio, appimagetool, Python packages) is the latest at build time.
+`bash build_appimage.sh x86_64 standard` (or `aarch64`, or `ai`). It needs cmake, a C compiler, patchelf, 7z, the ALSA headers and libsndfile on the build machine, plus pkg-config and the Opus headers for an aarch64 AI build (a Rust toolchain is installed if one is missing). Python packages install from wheels only, except the few listed in `packaging/source_builds.txt`. Run it with the Python that `bash packaging/pick_python.sh <flavor>` prints. Each step is its own script in `packaging/`, and `build_appimage.sh` runs them in order. Everything it pulls (ffmpeg, LSP Plugins, PortAudio, appimagetool, Python packages) is the latest at build time.
 
 ## Making a release
 
