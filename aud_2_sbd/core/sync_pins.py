@@ -77,8 +77,9 @@ def crossings(pairs):
     return sorted(bad)
 
 
-def solve(state, source_length, file_lengths=None, default_speed=None):
-    """The time map for track 2.
+def solve(state, source_length, file_lengths=None, default_speed=None, trim=None):
+    """The time map for track 2. trim is (start, end) in track 2 time, either side None, for
+    audio to leave out (tuning, tape leader, a second show on the tape).
 
     Returns {"runs": [...], "segments": [{"from", "to", "speed", "cut"}], "problems": [...],
     "pairs": n}. Runs use the matrix format (knots_t in track 2 time, knots_v on the timeline,
@@ -146,7 +147,32 @@ def solve(state, source_length, file_lengths=None, default_speed=None):
         runs.append({"files": files, "file_lengths": [file_lengths[i] for i in files],
                      "file_starts": [starts[i] for i in files], "knots_t": kt, "knots_v": kv,
                      "manual": True})
+    if trim:
+        runs = clip_runs(runs, *trim)
     return {"runs": runs, "segments": segs, "problems": problems, "pairs": len(pairs)}
+
+
+def clip_runs(runs, start=None, end=None):
+    """Runs cut to source time start..end (either None for no cut), knots interpolated at the cuts."""
+    out = []
+    for r in runs:
+        kt, kv = list(r["knots_t"]), list(r["knots_v"])
+        a = kt[0] if start is None else max(kt[0], float(start))
+        b = kt[-1] if end is None else min(kt[-1], float(end))
+        if b <= a:
+            continue
+        inner = [(t, v) for t, v in zip(kt, kv) if a < t < b]
+        nt = [a] + [t for t, _ in inner] + [b]
+        nv = [_interp(a, kt, kv)] + [v for _, v in inner] + [_interp(b, kt, kv)]
+        out.append({**r, "knots_t": nt, "knots_v": nv})
+    return out
+
+
+def _interp(t, kt, kv):
+    for k in range(len(kt) - 1):
+        if kt[k] <= t <= kt[k + 1]:
+            return kv[k] + (t - kt[k]) * (kv[k + 1] - kv[k]) / (kt[k + 1] - kt[k])
+    return kv[0] if t < kt[0] else kv[-1]
 
 
 def _clip_before_zero(kt, kv):
