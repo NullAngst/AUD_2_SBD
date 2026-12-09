@@ -1,0 +1,64 @@
+# Builds the four AppImages and attaches them to an existing release.
+# Run it by hand: Actions > Build > Run workflow > pick the release tag under "Use workflow from".
+# It never runs on a push or a tag push.
+name: Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check this run is on a tag that has a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            printf 'This run is on the branch "%s". Pick the release tag under "Use workflow from", not a branch.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf 'No release exists for tag %s. Create the release on the Releases page first, then run this again.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          printf 'Building for release %s\n' "$GITHUB_REF_NAME"
+
+  build:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        flavor: [standard, ai]
+        include:
+          # 22.04 on purpose: its older glibc is what lets the AppImage start on older distros
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake patchelf p7zip-full libasound2-dev libsndfile1 file
+
+      - name: Build the AppImage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash build_appimage.sh "${{ matrix.arch }}" "${{ matrix.flavor }}"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" ./*.AppImage --clobber --repo "$GITHUB_REPOSITORY"

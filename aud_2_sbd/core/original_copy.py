@@ -1,0 +1,50 @@
+"""Keep the user's originals: plain byte-for-byte copies, or a lossless audio-only copy for video."""
+import hashlib
+import shutil
+from pathlib import Path
+
+from aud_2_sbd.core import ffmpeg_runner
+
+
+def sha256(path, block=1 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(block)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def copy_original(src, dest_dir):
+    """Copy one source file into the project. Returns the record stored in project.json.
+
+    Audio files are copied as they are, under their own name. Video files are not copied: the
+    audio stream is stream-copied (no re-encode) into a .mka and the video's path is recorded.
+    """
+    src = Path(src)
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    info = ffmpeg_runner.audio_stream_info(src)
+    if info["has_video"]:
+        dest = dest_dir / (src.stem + ".mka")
+        ffmpeg_runner.run(["-i", str(src), "-map", "0:a:0", "-vn", "-c:a", "copy", str(dest)])
+        record = {"original": dest.name, "video_path": str(src.resolve()), "kind": "video"}
+    else:
+        dest = dest_dir / src.name
+        if dest.resolve() != src.resolve():
+            shutil.copy2(src, dest)
+        record = {"original": dest.name, "kind": "audio"}
+    record["sha256"] = sha256(dest)
+    record["sample_rate"] = info["sample_rate"]
+    record["channels"] = info["channels"]
+    record["duration"] = info["duration"]
+    record["tags"] = info["tags"]
+    return record
+
+
+def verify(record, folder):
+    """True when the stored copy still matches the hash taken at import."""
+    path = Path(folder) / record["original"]
+    return path.exists() and sha256(path) == record.get("sha256")

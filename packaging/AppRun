@@ -1,0 +1,8 @@
+#!/bin/sh
+# Points the app at its bundled ffmpeg, LSP plugins, PortAudio, libsndfile and Demucs models, then starts it.
+# The app loads the bundled libraries by full path, so LD_LIBRARY_PATH stays untouched and nothing
+# leaks into programs the app opens (file manager, external Demucs).
+# The AppImage runtime sets APPDIR; fall back to this script's folder when run from an extracted AppDir.
+HERE="${APPDIR:-$(cd "$(dirname "$0")" && pwd)}"
+export AUD_2_SBD_BUNDLE="$HERE/usr/share/aud_2_sbd"
+exec "$HERE/usr/bin/AUD_2_SBD/AUD_2_SBD" "$@"

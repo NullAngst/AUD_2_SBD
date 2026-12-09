@@ -1,0 +1,101 @@
+"""Every path, range, default and name the app uses lives here, and only here."""
+from pathlib import Path
+
+APP_NAME = "AUD_2_SBD"
+APP_VERSION = "1.0.0"
+REPO_URL = "https://github.com/NullAngst/AUD_2_SBD"
+
+# Where things live on disk
+PROJECTS_ROOT = Path.home() / "Music" / "AUD_2_SBD"
+CACHE_ROOT = Path.home() / ".cache" / "AUD_2_SBD"
+CONFIG_ROOT = Path.home() / ".config" / "AUD_2_SBD"
+PRESETS_DIR = CONFIG_ROOT / "presets"
+SETTINGS_FILE = CONFIG_ROOT / "settings.json"
+PROJECT_FILE_NAME = "project.json"
+DEFAULT_OUTPUT_NAME = "Edit"
+ADJUSTED_AUD_DIR = "Adjusted AUD"
+ADJUSTED_SBD_DIR = "Adjusted SBD"
+
+# Bundled tools, relative to the app's own folder (set by the AppImage's AppRun)
+BUNDLE_ENV_VAR = "AUD_2_SBD_BUNDLE"
+BUNDLED_LIB_DIR = "lib"                 # PortAudio and libsndfile inside the bundle
+FFMPEG_NAME = "ffmpeg"
+FFPROBE_NAME = "ffprobe"
+LSP_VST3_RELATIVE = "lsp/lsp-plugins.vst3"
+LSP_VST3_ENV_VAR = "AUD_2_SBD_LSP_VST3"
+DEMUCS_MODELS_RELATIVE = "demucs_models"
+DEMUCS_MODELS = ("htdemucs", "htdemucs_ft")
+DEMUCS_STEMS = ("vocals", "drums", "bass", "other")
+
+# LSP plugin names as the VST3 bundle lists them
+LSP_PARAMETRIC_EQ = "Parametric Equalizer x16 Stereo"
+LSP_MULTIBAND_COMPRESSOR = "Multiband Compressor Stereo x8"
+LSP_COMPRESSOR = "Compressor Stereo"
+LSP_DEESSER = "Deesser Stereo"
+LSP_EXPANDER = "Expander Stereo"
+LSP_LIMITER = "Limiter Stereo"
+
+# Audio formats
+SOURCE_TYPES = ("SBD", "AUD", "Video", "Other")
+SOURCE_PRESETS = ("Cassette", "DAT", "Handheld recorder", "Phone or video")
+EXPORT_FORMATS = ("FLAC", "WAV")
+FLAC_DEPTHS = (16, 24)
+WAV_DEPTHS = (16, 24, 32)
+MAX_SAMPLE_RATE = 192000
+
+# Processing
+CHUNK_SECONDS = 30.0            # repair renders work on chunks this long
+CHUNK_MARGIN_SECONDS = 2.0      # overlap on each side so filters settle
+PREVIEW_SECONDS = 30.0          # loop-region-first preview length around the playhead
+PLAYBACK_BLOCK = 2048
+LOUDNESS_TARGET_LUFS = -14.0
+LOUDNESS_RANGE_LUFS = (-23.0, -9.0)
+TRUE_PEAK_CEILING_DB = -1.0
+TRUE_PEAK_RANGE_DB = (-3.0, -0.1)
+
+# Analysis
+ANALYSIS_NPERSEG = 16384
+CLIP_RUN_MIN_SAMPLES = 3
+DROPOUT_MIN_MS = 1.0
+DROPOUT_FILL_MAX_MS = 20.0
+
+# Matrix placement and tracking (numbers come from the test sets in the build spec)
+ENVELOPE_HOP_S = 0.01
+ENVELOPE_NFFT = 2048
+ENVELOPE_BAND_HZ = (80.0, 5000.0)
+ENVELOPE_CLIP_STD = (-2.0, 4.0)        # one loud transient must not outvote a whole song
+SPEED_SEARCH_PCT = 3.0
+SPEED_COARSE_STEP_PCT = 0.05
+SPEED_FINE_STEP_PCT = 0.01
+REFINE_WINDOW_S = 20.0
+REFINE_STEP_S = 10.0
+REFINE_SEARCH_S = 0.6
+REFINE_MIN_CONFIDENCE = 0.15
+TRACK_WINDOW_S = 1.0
+TRACK_HOP_S = 0.5
+TRACK_SEARCH_MS = 40.0
+TRACK_BAND_HZ = (200.0, 4000.0)
+TRACK_MIN_CONFIDENCE = 0.3
+TRACK_JUMP_MS = 30.0
+JOIN_GAP_S = 0.25                      # consecutive files closer than this are one recording
+WARP_SEGMENT_S = 8.0
+WARP_MARGIN_S = 0.05
+STEADY_TYPE_ORDER = ("Video", "DAT", "Other", "SBD", "AUD")
+
+# Matrix blend defaults (from the demo matrix in the build spec, still provisional)
+LAYER_LEVEL_DB = -10.0
+LAYER_LEVEL_RANGE_DB = (-18.0, -6.0)
+LAYER_HIGHPASS_HZ = 120.0
+LAYER_DELAY_MS = 5.0
+LAYER_DELAY_RANGE_MS = (-20.0, 20.0)
+GAP_FILL_FADE_S = 1.5
+MATCH_AMOUNT = 0.8
+MATCH_MAX_BOOST_LOW_DB = 10.0
+MATCH_MAX_BOOST_HIGH_DB = 6.0
+MATCH_MAX_CUT_DB = 8.0
+
+# Speed
+SPEED_CENTS_RANGE = (-300.0, 300.0)
+
+# Themes
+THEMES = ("Light", "Dark")
