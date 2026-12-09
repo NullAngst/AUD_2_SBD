@@ -4,8 +4,8 @@ Track 1 is the timeline (the master, or the matrix built so far). Track 2 is the
 lined up. The user works through the show and, at the same hit in both, presses
 "Add sync pin track 1" with the cursor on lane 1 and "Add sync pin track 2" with the cursor on
 lane 2, in either order. Each press completes the open pair or starts a new one, so there is
-never more than one half-made pair. "Mark end track 1/2" sets the last moment both share, which
-on a full-length rip gives the overall speed in one step.
+never more than one half-made pair. Song-end marks are not part of this: a source may cut a song
+early, so they are guidelines and split points (core/track_ends.py), never sync points.
 
 Every completed pair is a knot in a piecewise linear map from track 2 time to timeline time:
 - no pairs: nothing to map
@@ -24,7 +24,7 @@ from aud_2_sbd import constants
 
 
 def new_state():
-    return {"pairs": [], "end": {"t1": None, "t2": None}}
+    return {"pairs": []}
 
 
 def add_pin(state, lane, t):
@@ -51,10 +51,6 @@ def remove_pin(state, index, lane):
         del state["pairs"][index]
 
 
-def set_end(state, lane, t):
-    state["end"][_key(lane)] = None if t is None else float(t)
-
-
 def open_pair(state):
     """(index, lane still needed) for the half-made pair, or None."""
     for i, pair in enumerate(state["pairs"]):
@@ -66,12 +62,9 @@ def open_pair(state):
 
 
 def complete_pairs(state):
-    """Completed pairs plus the end marks when both are set, as (t1, t2, label) sorted by t2."""
+    """Completed pairs as (t1, t2, label), sorted by t2."""
     out = [(p["t1"], p["t2"], f"pin {i + 1}") for i, p in enumerate(state["pairs"])
            if p["t1"] is not None and p["t2"] is not None]
-    end = state["end"]
-    if end["t1"] is not None and end["t2"] is not None:
-        out.append((end["t1"], end["t2"], "end"))
     return sorted(out, key=lambda p: p[1])
 
 

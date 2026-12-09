@@ -30,12 +30,12 @@ def test_one_pair_is_an_offset_with_the_auto_speed():
     assert mapped(res, 120.0) == pytest.approx(30.0 + 100 * 1.01)
 
 
-def test_start_pin_and_end_marks_give_the_overall_speed():
+def test_a_start_pin_and_a_late_pin_give_the_overall_speed():
     s = sync_pins.new_state()
     sync_pins.add_pin(s, 1, 5.0)
     sync_pins.add_pin(s, 2, 2.0)
-    sync_pins.set_end(s, 1, 5.0 + 7000 * 1.0175)
-    sync_pins.set_end(s, 2, 7002.0)
+    sync_pins.add_pin(s, 1, 5.0 + 7000 * 1.0175)
+    sync_pins.add_pin(s, 2, 7002.0)
     res = sync_pins.solve(s, 7010.0)
     assert res["segments"][0]["speed"] == pytest.approx(1.0175)
     assert mapped(res, 3502.0) == pytest.approx(5.0 + 3500 * 1.0175)
