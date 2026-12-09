@@ -1,0 +1,265 @@
+"""Matrix: place, track, confirm, then retime, warp and blend. One source at a time.
+
+Owns the order. Sources line up to Source 1 (and to already confirmed sources where Source 1
+has a gap), each confirmed before the next. The finished matrix runs on the steadiest source's
+clock, so a drifting SBD tape master has its drift taken out.
+"""
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from aud_2_sbd.core import (matrix_blend, matrix_drift_track, matrix_place, matrix_speed_sweep, matrix_warp,
+                            master_gaps, project_store, source_slots, stage_registry, stage_speed, steady_clock,
+                            working_file)
+from aud_2_sbd.jobs import repair_job
+
+HOP = matrix_speed_sweep.HOP
+
+
+def _speed_ratio(src):
+    values = stage_registry.values(src.get("repair"), stage_speed)
+    return stage_speed.ratio(values) if values.get("enabled") else 1.0
+
+
+def source_audio(ctx, project_folder, project, source_id, app_settings, sub=None):
+    # nested repair runs report status but not progress, so the matrix progress bar stays honest
+    result = repair_job.run(_Sub(ctx, sub or (lambda f: None)), project_folder, project, source_id, app_settings)
+    return working_file.open_read(result["output"]), result["output"]
+
+
+class _Sub:
+    """Narrow a job context's progress to a sub-range."""
+    def __init__(self, ctx, fn):
+        self._ctx, self._fn = ctx, fn
+
+    def progress(self, f, base=0.0, span=1.0):
+        self._fn(base + span * f)
+
+    def sub(self, base, span):
+        return lambda f: self._fn(base + span * f)
+
+    def status(self, text):
+        self._ctx.status(text)
+
+
+def file_lengths_s(project, src):
+    sr = project["sample_rate"]
+    r = _speed_ratio(src)
+    return [f["frames"] / sr * r for f in src["files"]]
+
+
+def file_envelopes(audio, lengths, sr):
+    envs, pos = [], 0
+    for length in lengths:
+        n = int(round(length * sr))
+        envs.append(matrix_speed_sweep.envelope(audio[pos:pos + n], sr))
+        pos += n
+    return envs
+
+
+def master_runs(project):
+    master = project["sources"][0]
+    gaps = [g or 0.0 for g in project["matrix_settings"].get("master_gaps", [])]
+    return matrix_place.master_runs(file_lengths_s(project, master), gaps)
+
+
+def reference_envelope(ctx, project_folder, project, app_settings):
+    """Master timeline envelope, with confirmed sources' envelopes filling where the master is silent."""
+    sr = project["sample_rate"]
+    master = project["sources"][0]
+    audio, _ = source_audio(ctx, project_folder, project, master["id"], app_settings)
+    runs = master_runs(project)
+    env = matrix_place.timeline_envelope(runs, file_envelopes(audio, file_lengths_s(project, master), sr))
+    for src in project["sources"][1:]:
+        if not src.get("confirmed") or not src.get("runs"):
+            continue
+        faudio, _ = source_audio(ctx, project_folder, project, src["id"], app_settings)
+        fenv = matrix_speed_sweep.envelope(faudio, sr)
+        for r in src.get("runs_tracked") or src["runs"]:
+            kt, kv = np.asarray(r["knots_t"]), np.asarray(r["knots_v"])
+            v_idx = np.arange(int(kv[0] / HOP), int(kv[-1] / HOP))
+            t_idx = (np.interp(v_idx * HOP, kv, kt) / HOP).astype(int)
+            ok = (v_idx >= 0) & (t_idx < len(fenv))
+            v_idx, t_idx = v_idx[ok], t_idx[ok]
+            if len(v_idx) and v_idx.max() >= len(env):
+                env = np.pad(env, (0, v_idx.max() - len(env) + 1))
+            empty = env[v_idx] == 0
+            env[v_idx[empty]] = fenv[t_idx[empty]]
+    return env
+
+
+def place(ctx, project_folder, project, source_id, app_settings):
+    if not source_slots.can_align(project, source_id):
+        raise ValueError("Line up and confirm the earlier sources first.")
+    sr = project["sample_rate"]
+    src = project_store.source(project, source_id)
+    ctx.status("Building the master timeline")
+    ref = reference_envelope(ctx, project_folder, project, app_settings)
+    ctx.status(f"Placing Source {source_id}")
+    audio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
+    lengths = file_lengths_s(project, src)
+    envs = file_envelopes(audio, lengths, sr)
+    overrides = {int(k): v for k, v in (src.get("overrides") or {}).items()}
+    placements = matrix_place.place_files(ref, envs, lengths, overrides)
+    runs = matrix_place.join_runs(placements, lengths)
+    src["placements"] = placements
+    src["runs"] = runs
+    src["runs_tracked"] = None
+    src["drift"] = {}
+    project_store.save(project_folder, project)
+    ctx.progress(1.0)
+    return placements
+
+
+def _timeline_total(project):
+    runs = [master_runs(project)] + [s.get("runs_tracked") or s.get("runs") or [] for s in project["sources"][1:]]
+    return matrix_warp.timeline_frames([r for r in runs if r], project["sample_rate"], extra_s=5.0)
+
+
+def reference_audio(ctx, project_folder, project, app_settings, total):
+    """Master on the timeline, with confirmed sources filling where it is silent. Cached."""
+    sr = project["sample_rate"]
+    cache = project_store.cache_dir(project_folder)
+    master = project["sources"][0]
+    maudio, _ = source_audio(ctx, project_folder, project, master["id"], app_settings)
+    mpath = cache / "warp_ref_master.npy"
+    ref, mw_path = matrix_warp.render(maudio, master_runs(project), sr, mpath, total)
+    ref = np.load(mpath, mmap_mode="r+")
+    cov = np.array(np.load(mw_path, mmap_mode="r")[:, 0] > 0.5)
+    for src in project["sources"][1:]:
+        if not src.get("confirmed") or not (src.get("runs_tracked") or src.get("runs")):
+            continue
+        faudio, _ = source_audio(ctx, project_folder, project, src["id"], app_settings)
+        fpath = cache / f"warp_ref_s{src['id']}.npy"
+        fa, fw_path = matrix_warp.render(faudio, src.get("runs_tracked") or src["runs"], sr, fpath, total)
+        fcov = np.load(fw_path, mmap_mode="r")[:, 0] > 0.5
+        fill = fcov & ~cov
+        for i in range(0, total, 1 << 20):
+            m = fill[i:i + (1 << 20)]
+            if m.any():
+                block = np.asarray(ref[i:i + (1 << 20)])
+                block[m] = np.asarray(fa[i:i + (1 << 20)])[m]
+                ref[i:i + (1 << 20)] = block
+        cov |= fcov
+    ref.flush()
+    return ref, cov
+
+
+def track(ctx, project_folder, project, source_id, app_settings):
+    sr = project["sample_rate"]
+    src = project_store.source(project, source_id)
+    if not src.get("runs"):
+        raise ValueError("Place this source first.")
+    total = _timeline_total(project)
+    ctx.status("Rendering the reference")
+    ref, ref_cov = reference_audio(ctx, project_folder, project, app_settings, total)
+    ctx.status(f"Rendering Source {source_id} on the timeline")
+    audio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
+    cache = project_store.cache_dir(project_folder)
+    mov, mov_w = matrix_warp.render(audio, src["runs"], sr, cache / f"warp_track_s{source_id}.npy", total)
+    cov = (np.load(mov_w, mmap_mode="r")[:, 0] > 0.5) & ref_cov
+    ctx.status("Following drift")
+    times, offs, scores = matrix_drift_track.track(ref, mov, cov, sr, progress=ctx.sub(0.5, 0.5))
+    t, o, conf = matrix_drift_track.smooth(times, offs, scores)
+    jumps = matrix_drift_track.find_jumps(t, o)
+    src["runs_tracked"] = matrix_drift_track.apply_to_runs(src["runs"], t, o, pins=src.get("pins", []))
+    step = max(1, len(times) // 4000)
+    src["drift"] = {
+        "times": times[::step].round(3).tolist(), "offsets_ms": (offs[::step] * 1000).round(2).tolist(),
+        "scores": scores[::step].round(3).tolist(), "smooth_times": t[::step].round(3).tolist(),
+        "smooth_ms": (o[::step] * 1000).round(2).tolist(), "confident_pct": round(conf * 100, 1),
+        "std_ms": round(float(np.std(o) * 1000), 2) if len(o) else None,
+        "range_ms": [round(float(o.min() * 1000), 1), round(float(o.max() * 1000), 1)] if len(o) else None,
+        "jumps_s": jumps,
+    }
+    project_store.save(project_folder, project)
+    ctx.progress(1.0)
+    return src["drift"]
+
+
+def confirm(project_folder, project, source_id):
+    src = project_store.source(project, source_id)
+    src["confirmed"] = True
+    src.pop("needs_recheck", None)
+    project_store.save(project_folder, project)
+
+
+def measure_master_gaps(ctx, project_folder, project, app_settings):
+    """Gaps between master files, measured by the first later source that plays through each one."""
+    sr = project["sample_rate"]
+    master = project["sources"][0]
+    if len(master["files"]) < 2 or len(project["sources"]) < 2:
+        return []
+    maudio, _ = source_audio(ctx, project_folder, project, master["id"], app_settings)
+    menvs = file_envelopes(maudio, file_lengths_s(project, master), sr)
+    fenvs = []
+    for src in project["sources"][1:]:
+        faudio, _ = source_audio(ctx, project_folder, project, src["id"], app_settings)
+        fenvs += file_envelopes(faudio, file_lengths_s(project, src), sr)
+    gaps = master_gaps.measure_all(menvs, file_lengths_s(project, master), fenvs)
+    project["matrix_settings"]["master_gaps"] = [g if g is not None else 0.0 for g in gaps]
+    project["matrix_settings"]["master_gaps_measured"] = [g is not None for g in gaps]
+    project_store.save(project_folder, project)
+    return gaps
+
+
+def build(ctx, project_folder, project, app_settings):
+    """Retime everything on the steady clock, warp each source, blend. Returns paths and per-source info."""
+    sr = project["sample_rate"]
+    ms = project["matrix_settings"]
+    srcs = [project["sources"][0]] + [s for s in project["sources"][1:] if s.get("confirmed") and s.get("runs")]
+    all_runs = [master_runs(project)] + [s.get("runs_tracked") or s["runs"] for s in srcs[1:]]
+    types = [s["type"] for s in srcs]
+    if ms.get("steady_override") and ms.get("steady_source") in [s["id"] for s in srcs]:
+        steady = [s["id"] for s in srcs].index(ms["steady_source"])
+        scores = steady_clock.steadiness(all_runs) if len(all_runs) > 1 else [None]
+    elif len(all_runs) > 1:
+        steady, scores = steady_clock.pick(all_runs, types)
+    else:
+        steady, scores = 0, [None]
+    f = steady_clock.clock_function(all_runs[steady])
+    final = [steady_clock.retime(runs, f) for runs in all_runs]
+    final, start_shift = steady_clock.shift_to_zero(final)
+    ms["steady_source"] = srcs[steady]["id"]
+    ms["steadiness"] = scores
+    ms["final_runs"] = final
+    total = matrix_warp.timeline_frames(final, sr, extra_s=1.0)
+
+    cache = project_store.cache_dir(project_folder)
+    key = hashlib.sha256(json.dumps([final, [s.get("layer") for s in srcs], ms.get("blend_modes"),
+                                     ms.get("crossover"), ms.get("gap_ranges"),
+                                     [repair_job.plan(project_folder, project, s["id"])[1][-1][2]
+                                      if repair_job.plan(project_folder, project, s["id"])[1] else s["id"]
+                                      for s in srcs]], default=str, sort_keys=True).encode()).hexdigest()[:20]
+    out_path = cache / f"matrix_{key}.npy"
+    blend_sources = []
+    n = len(srcs)
+    for i, (s, runs) in enumerate(zip(srcs, final)):
+        ctx.status(f"Warping Source {s['id']}")
+        audio, _ = source_audio(ctx, project_folder, project, s["id"], app_settings)
+        wpath = cache / f"warp_final_s{s['id']}.npy"
+        warped, wweight = matrix_warp.render(audio, runs, sr, wpath, total,
+                                             progress=ctx.sub(0.6 * i / n, 0.6 / n))
+        matrix_warp.edge_fades(wpath, wweight, sr)
+        blend_sources.append({"id": s["id"], "type": s["type"], "layer": s.get("layer", {}),
+                              "audio": np.load(wpath, mmap_mode="r"), "weight": np.load(wweight, mmap_mode="r"),
+                              "runs": runs, "warp_path": str(wpath), "weight_path": str(wweight)})
+    if not out_path.exists():
+        ctx.status("Matching sources to the master")
+        matrix_blend.prepare(blend_sources, sr)
+        ctx.status("Blending")
+        matrix_blend.blend(blend_sources, sr, out_path, ms, progress=ctx.sub(0.7, 0.3))
+    else:
+        matrix_blend.prepare(blend_sources, sr)
+    ms["output"] = str(out_path)
+    ms["start_shift_s"] = start_shift
+    project_store.save(project_folder, project)
+    ctx.progress(1.0)
+    return {"output": str(out_path), "sources": blend_sources, "steady_index": steady}
+
+
+def output_path(project):
+    p = project.get("matrix_settings", {}).get("output")
+    return p if p and Path(p).exists() else None

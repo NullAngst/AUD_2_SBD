@@ -1,0 +1,12 @@
+PyQt6
+pedalboard
+numpy
+scipy
+soundfile
+sounddevice
+soxr
+noisereduce
+pyloudnorm
+nara_wpe
+librosa
+mutagen

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AUD_2_SBD
+Comment=Make audience concert recordings sound closer to a soundboard capture
+Exec=AppRun %F
+Icon=aud_2_sbd
+Categories=AudioVideo;Audio;AudioVideoEditing;
+Terminal=false
