@@ -83,6 +83,7 @@ TRACK_BAND_HZ = (200.0, 4000.0)
 TRACK_MIN_CONFIDENCE = 0.3
 TRACK_JUMP_MS = 30.0
 JOIN_GAP_S = 0.25                      # consecutive files closer than this are one recording
+MAX_PIN_DEVIATION = 0.05        # sync pins implying more than 5% speed change mark a cut, not drift
 WARP_SEGMENT_S = 8.0
 WARP_MARGIN_S = 0.05
 STEADY_TYPE_ORDER = ("Video", "DAT", "Other", "SBD", "AUD")
