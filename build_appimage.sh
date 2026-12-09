@@ -45,10 +45,31 @@ mkdir -p -- "$share/bin" "$share/lib" "$share/lsp" "$appdir/usr/bin"
 
 printf '== 1. Python packages (%s)\n' "$flavor"
 python3 -m pip install --upgrade pip
-python3 -m pip install -r requirements.txt pyinstaller
+# Packages listed in packaging/source_builds.txt go first, with pip's normal rules: a wheel when
+# there is one for this machine, a source build when not. Everything else is wheels only, so a
+# missing wheel fails here instead of pip trying to compile Qt on the runner.
+source_pkgs=()
+while read -r name flavors _; do
+    case "$name" in ''|'#'*) continue ;; esac
+    case ",$flavors," in
+        *",$flavor,"*) source_pkgs+=("$name") ;;
+    esac
+done < packaging/source_builds.txt
+for pkg in "${source_pkgs[@]}"; do
+    if ! python3 -m pip download -q --only-binary :all: --no-deps -d "$work/wheelcheck" "$pkg" >/dev/null 2>&1 &&
+       ! command -v cargo >/dev/null 2>&1; then
+        printf '%s has no wheel here and needs a source build: installing a Rust toolchain\n' "$pkg"
+        curl --proto '=https' -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+        PATH="$HOME/.cargo/bin:$PATH"
+        export PATH
+    fi
+    python3 -m pip install "$pkg"
+done
+reqs=(-r requirements.txt)
 if [ "$flavor" = "ai" ]; then
-    python3 -m pip install -r requirements-ai.txt
+    reqs+=(-r requirements-ai.txt)
 fi
+python3 -m pip install --only-binary :all: "${reqs[@]}" pyinstaller
 
 printf '== 2. ffmpeg\n'
 bash packaging/fetch_ffmpeg.sh "$arch" "$share/bin"

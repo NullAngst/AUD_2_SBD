@@ -85,21 +85,34 @@ def _other_sources_paths(project_folder, project, source_id, ai_build):
 
 def preview(project_folder, project, source_id, start_s, seconds, app_settings=None, ai_build=None):
     """Loop-region-first: run the region (plus a little context) through every enabled repair
-    stage in memory, so a change is audible in seconds while the full render runs."""
+    stage in memory, so a change is audible in seconds while the full render runs.
+
+    start_s is on the output timeline (what the playhead shows). The speed stage stretches time,
+    so the matching place in the source is earlier or later; reading the source at start_s
+    directly put the preview a second off on a tape running 1.75% fast. Returns None when the
+    region is outside the recording."""
     sr = project["sample_rate"]
     wpath, steps = plan(project_folder, project, source_id, ai_build)
+    stretch = 1.0
+    for module, values, _, _ in steps:
+        if module.SPEC.id == "speed":
+            from aud_2_sbd.core import stage_speed
+            stretch *= stage_speed.ratio(values)
     src = working_file.open_read(wpath)
     pad = int(2.0 * sr)
-    a = max(0, int(start_s * sr) - pad)
-    b = min(src.shape[0], int((start_s + seconds) * sr) + pad)
+    src_start = int(start_s / stretch * sr)
+    a = max(0, src_start - pad)
+    b = min(src.shape[0], int((start_s + seconds) / stretch * sr) + pad)
+    if b - a < sr:
+        return None
     x = np.asarray(src[a:b], dtype=np.float32)
-    lead = int(start_s * sr) - a
+    lead = src_start - a
     for module, values, _, _ in steps:
         sctx = stage_context(module, values, src, sr, app_settings)
         if module.SPEC.id == "speed":
             from aud_2_sbd.core import stage_speed
             x = stage_speed.preview(x, sr, values)
-            lead = int(lead * stage_speed.ratio(values))
+            lead = int(round(lead * stage_speed.ratio(values)))
         elif hasattr(module, "process"):
             x = render_chunks.render_in_memory(module.process, x, sr, values, sctx)
     return x[lead:]

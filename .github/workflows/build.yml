@@ -35,11 +35,13 @@ jobs:
         arch: [x86_64, aarch64]
         flavor: [standard, ai]
         include:
-          # 22.04 on purpose: its older glibc is what lets the AppImage start on older distros
+          # The oldest runners that work, since an AppImage needs a host glibc at least as new as
+          # the one it was built on. x86_64: 22.04 (glibc 2.35). aarch64: 24.04 (glibc 2.39),
+          # because PyQt6 publishes its aarch64 wheels for glibc 2.39 and up.
           - arch: x86_64
             runner: ubuntu-22.04
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out (SHA-256 repository)
@@ -55,14 +57,20 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           git log -1 --format='Checked out %H'
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.x"
-
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake patchelf p7zip-full libasound2-dev libsndfile1 file
+          sudo apt-get install -y cmake patchelf p7zip-full libasound2-dev libsndfile1 file \
+            python3-venv pkg-config libopus-dev
+
+      - name: Pick Python
+        # the newest Python that every package has a wheel for on this runner, see the script
+        id: pick
+        run: printf 'version=%s\n' "$(bash packaging/pick_python.sh "${{ matrix.flavor }}")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ steps.pick.outputs.version }}
 
       - name: Build the AppImage
         env:
