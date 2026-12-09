@@ -453,7 +453,7 @@ class MainWindow(QMainWindow):
         if module.SPEC.tier == "live":
             if self.chain is not None:
                 ctx = {"reference_fir": self.reference_firs.get("live")}
-                self.chain.update_stage(self.project["live"], stage_id, self.project["sample_rate"], ctx)
+                self.engine.update_stage(self.project["live"], stage_id, self.project["sample_rate"], ctx)
             if key == "enabled":
                 self._refresh_chain_list()
             if stage_id == "param_eq":
@@ -642,6 +642,12 @@ class MainWindow(QMainWindow):
         self.waveform.set_position(pos)
         self.transport.set_position(pos, self.engine.length / sr)
         self.transport.set_playing(self.engine.playing)
+        note = self.engine.watchdog()
+        if note:
+            self.status_label.setText(note)
+        if self.engine.last_error:
+            self.status_label.setText(self.engine.last_error)
+            self.engine.last_error = None
         if self.engine.playing:
             self.meters.update_from(self.engine.meter_out)
             self.spectrum.feed(self.engine.spectrum_in, self.engine.spectrum_out, sr)
@@ -971,7 +977,7 @@ class MainWindow(QMainWindow):
             self._demucs_dialog.test_result.setText(text if r["ok"] else text + "\n" + r["log"][-400:])
 
     def closeEvent(self, e):
-        self.engine.stop()
+        self.engine.shutdown()
         if self.job:
             self.job[1].cancel()
         super().closeEvent(e)
