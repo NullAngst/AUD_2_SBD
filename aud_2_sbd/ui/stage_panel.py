@@ -28,6 +28,7 @@ class StagePanel(QWidget):
     changed = pyqtSignal(str, str, object)      # stage_id, key, value
     action = pyqtSignal(str, str)               # stage_id, action key
     delta_toggled = pyqtSignal(str, bool)
+    group_opened = pyqtSignal(int)              # index of the parameter group opened (Band 1 = 0)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -37,6 +38,7 @@ class StagePanel(QWidget):
         self.layout_ = None
         self.stage_id = None
         self.widgets = {}
+        self.toolbox = None
         self._loading = False
         self.clear()
 
@@ -50,6 +52,7 @@ class StagePanel(QWidget):
         self.layout_ = QVBoxLayout(self.body)
         self.outer.addWidget(self.body)
         self.widgets = {}
+        self.toolbox = None
 
     def show_stage(self, spec, values, note="", delta_available=True):
         self._loading = True
@@ -89,6 +92,8 @@ class StagePanel(QWidget):
                 groups.append(p.group)
         if len(groups) > 3:
             box = QToolBox()
+            self.toolbox = box
+            box.currentChanged.connect(lambda i: None if self._loading else self.group_opened.emit(i))
             for g in groups:
                 page = QWidget()
                 form = QFormLayout(page)
@@ -107,6 +112,18 @@ class StagePanel(QWidget):
                 self.layout_.addWidget(holder)
         self.layout_.addStretch(1)
         self._loading = False
+
+    def open_group(self, index):
+        """Open one parameter group (a band of the parametric EQ) without reporting it back."""
+        if self.toolbox is not None and 0 <= index < self.toolbox.count():
+            self.toolbox.blockSignals(True)
+            self.toolbox.setCurrentIndex(index)
+            self.toolbox.blockSignals(False)
+
+    def set_group_titles(self, titles):
+        if self.toolbox is not None:
+            for i, t in enumerate(titles[:self.toolbox.count()]):
+                self.toolbox.setItemText(i, t)
 
     def show_widget(self, widget):
         self.clear()

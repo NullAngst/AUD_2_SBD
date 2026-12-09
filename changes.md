@@ -11,8 +11,11 @@
 * Export opens on the show's tags, then the tracks with "Verify each title", then render settings
 * Drift tracking and pin matching measure delays with GCC-PHAT in place of plain cross-correlation
 * Snap to transient tried and removed
+* File > Add files (next disc): appends more files to a source after its existing audio, as the next disc, with originals in a "Disc N" folder
+* Analysis: Apply all, and every Apply (single or all) is one Undo step
+* Parametric EQ on the spectrum: each band's curve, measured from LSP's equalizer, the total curve, its own dB scale, the selected band's width and settings; wheel for Q, double-click to add a band, right-click to turn one off; band titles in the panel show each band's settings
 
-Reasons for changes: the first interface did not make lining up sources understandable, had no trim and not enough zoom, and export never asked for tags or titles. GCC-PHAT: on the test pair, the offset left after automatic lineup dropped from 2.16 ms median to 0.14 ms, and pins from clicks up to 20 ms off land within 0.11 ms median. Snapping each click to its own nearest attack made pins worse (15 ms median against 2 ms), since an audience tape and a soundboard show the same hit differently.
+Reasons for changes: the first interface did not make lining up sources understandable, had no trim and not enough zoom, and export never asked for tags or titles. A second disc could not be added to a project after the first import, and analysis had no way to take every suggestion at once. The EQ graph only showed a dot per band, on the spectrum's own scale, so Q and band type could not be seen. The curves are measured from LSP rather than computed from the textbook formulas, which were up to 1.7 dB off LSP's low bells, shelves and high- and low-pass bands. GCC-PHAT: on the test pair, the offset left after automatic lineup dropped from 2.16 ms median to 0.14 ms, and pins from clicks up to 20 ms off land within 0.11 ms median. Snapping each click to its own nearest attack made pins worse (15 ms median against 2 ms), since an audience tape and a soundboard show the same hit differently.
 
 2026.12.09 - Playback fix
 

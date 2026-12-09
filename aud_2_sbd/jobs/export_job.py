@@ -27,10 +27,10 @@ def disc_lookup(project):
         starts = [spans[i][0] / sr for i in sorted(spans)]
     else:
         starts = [f.get("start_frame", 0) / sr for f in files]
-    if project["sources"][0].get("import_mode") == "tracks":
-        discs = [f.get("disc") or 1 for f in files]
-    else:
-        discs = list(range(1, len(files) + 1))
+    tracks = project["sources"][0].get("import_mode") == "tracks"
+    # a file's own disc number wins (named d2t05, or added later as disc 2); otherwise joined files
+    # are one disc each and an individual-tracks import is all one disc
+    discs = [f.get("disc") or (1 if tracks else i + 1) for i, f in enumerate(files)]
 
     def disc_of(t):
         idx = max([i for i, s in enumerate(starts) if s <= t + 1e-6] or [0])

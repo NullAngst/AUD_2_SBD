@@ -6,6 +6,7 @@ plays them together through the current pins. Clean up and Tracks show what is h
 repair output, or the built matrix.
 """
 import copy
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ from aud_2_sbd.core.undo_history import UndoHistory
 from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine,
                             repair_job)
 from aud_2_sbd.ui import themes
+from aud_2_sbd.ui.add_files_dialog import AddFilesDialog
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
 from aud_2_sbd.ui.cleanup_panel import CleanupPanel
 from aud_2_sbd.ui.create_matrix_dialog import CreateMatrixDialog
@@ -84,6 +86,9 @@ class MainWindow(QMainWindow):
         self.mix = None
         self.lineup_result = {}
         self.stop_at = None
+        self._batch = False                  # applying several changes as one undo step
+        self._eq_drag = None                 # band being dragged on the spectrum
+        self._eq_wheel_at = 0.0
         self.bridge = Bridge()
         self.bridge.progress.connect(lambda f: self.progress.setValue(int(f * 1000)))
         self.bridge.status.connect(lambda s: self.status_label.setText(s))
@@ -143,6 +148,10 @@ class MainWindow(QMainWindow):
         self.spectrum = SpectrumView()
         self.spectrum.dark = self.dark
         self.spectrum.band_dragged.connect(self._eq_dragged)
+        self.spectrum.band_q.connect(self._eq_q)
+        self.spectrum.band_selected.connect(self._eq_selected)
+        self.spectrum.band_added.connect(self._eq_added)
+        self.spectrum.band_off.connect(lambda i: self._eq_set(i, {"type": "Off"}))
         vsplit.addWidget(self.spectrum)
         vsplit.setSizes([560, 260])
         ll.addWidget(vsplit, 1)
@@ -167,6 +176,7 @@ class MainWindow(QMainWindow):
         self.cleanup.stage.changed.connect(self._param_changed)
         self.cleanup.stage.action.connect(self._stage_action)
         self.cleanup.stage.delta_toggled.connect(self._delta_toggled)
+        self.cleanup.stage.group_opened.connect(self._eq_group_opened)
         self.inspector.addWidget(self.cleanup)
         self.tracks = TracksPanel()
         self.tracks.changed.connect(self._markers_changed)
@@ -211,7 +221,9 @@ class MainWindow(QMainWindow):
         m = self.menuBar()
         f = m.addMenu("&File")
         for label, fn, key in (("New project...", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
-                               ("Create Matrix...", self.create_matrix, None), ("Export...", self.export, "Ctrl+E"),
+                               ("Create Matrix...", self.create_matrix, None),
+                               ("Add files (next disc)...", self.add_files, "Ctrl+Shift+I"),
+                               ("Export...", self.export, "Ctrl+E"),
                                ("Save preset...", self.save_preset, None)):
             a = QAction(label, self)
             if key:
@@ -344,6 +356,31 @@ class MainWindow(QMainWindow):
     def _done_import(self, _):
         self._after_open()
 
+    def add_files(self):
+        """More files for a source already in the project: CD 2 of a set, a second tape."""
+        if not self.project:
+            QMessageBox.information(self, constants.APP_NAME, "Open or create a project first.")
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add files (next disc)")
+        if not paths:
+            return
+        nxt = {s["id"]: import_job.next_disc(s) for s in self.project["sources"]}
+        d = AddFilesDialog(paths, self.project, nxt, self)
+        if not d.exec():
+            return
+        v = d.values()
+        self.stop()
+        self.undo.record(self.project)
+        folder, project = self.folder, self.project
+        self._run("add_files", lambda ctx: import_job.append(ctx, folder, project, v["source_id"], v["paths"],
+                                                              v["mode"], v["disc"]),
+                  f"Adding disc {v['disc']}")
+
+    def _done_add_files(self, _):
+        self.status_label.setText("Files added after the existing audio. Rendering.")
+        self.repair_result = None
+        self._after_open()
+
     def open_project(self):
         path = QFileDialog.getExistingDirectory(self, "Open project", str(constants.PROJECTS_ROOT))
         if path:
@@ -396,6 +433,7 @@ class MainWindow(QMainWindow):
         self.track2 = nxt["id"] if nxt else (others[0]["id"] if others else None)
         self._refresh_chain_list()
         self._rebuild_chain()
+        self._sync_eq_handles(self._eq_values())
         self._refresh_tracks()
         self._render_repair()
         matrix = bool(self.project.get("matrix"))
@@ -927,7 +965,8 @@ class MainWindow(QMainWindow):
     def _param_changed(self, stage_id, key, value):
         if not self.project:
             return
-        self.undo.record(self.project)
+        if not self._batch:
+            self.undo.record(self.project)
         module = stage_registry.by_id(stage_id)
         store = self._store_for(module)
         store.setdefault(stage_id, {})[key] = value
@@ -939,6 +978,8 @@ class MainWindow(QMainWindow):
             if key == "enabled":
                 self._refresh_chain_list()
             if stage_id == "param_eq":
+                if key.startswith("band") and not self._batch:
+                    self.spectrum.selected = int(key[4:key.index("_")])
                 self._sync_eq_handles(stage_registry.values(store, module))
         else:
             self.cleanup.chain_list.set_status(stage_id, "rendering")
@@ -949,17 +990,81 @@ class MainWindow(QMainWindow):
             self.lane_audio.pop(self.current_source, None)
             self._schedule_repair()
 
+    # parametric EQ on the spectrum
     def _sync_eq_handles(self, values):
-        self.spectrum.eq_bands = [(i, values[f"band{i}_hz"], values[f"band{i}_gain_db"], values[f"band{i}_type"])
-                                  for i in range(stage_param_eq.BAND_COUNT)]
-        self.spectrum.update()
+        bands = [{"index": i, "type": values[f"band{i}_type"], "hz": float(values[f"band{i}_hz"]),
+                  "gain": float(values[f"band{i}_gain_db"]), "q": float(values[f"band{i}_q"])}
+                 for i in range(stage_param_eq.BAND_COUNT)]
+        self.spectrum.set_bands(bands, bool(values.get("enabled")))
+        if self.current_stage == "param_eq":
+            self.cleanup.stage.set_group_titles([_band_title(b) for b in bands])
+
+    def _eq_values(self):
+        return stage_registry.values(self.project.get("live"), stage_param_eq)
+
+    def _eq_set(self, i, fields, record=True):
+        """Change one band's fields ({"type", "hz", "gain", "q"}) as one undo step, and show it."""
+        if not self.project:
+            return
+        keys = {"type": f"band{i}_type", "hz": f"band{i}_hz", "gain": f"band{i}_gain_db", "q": f"band{i}_q"}
+        if record:
+            self.undo.record(self.project)
+        self._batch = True
+        try:
+            for k, v in fields.items():
+                self._param_changed("param_eq", keys[k], round(v, 3) if isinstance(v, float) else v)
+        finally:
+            self._batch = False
+        self.spectrum.selected = i
+        if self.current_stage == "param_eq":
+            values = self._eq_values()
+            for k in fields:
+                self.cleanup.stage.set_value(keys[k], values[keys[k]])
+            self.cleanup.stage.open_group(i)
+        self._sync_eq_handles(self._eq_values())
 
     def _eq_dragged(self, idx, hz, gain):
-        self._param_changed("param_eq", f"band{idx}_hz", round(hz, 1))
-        self._param_changed("param_eq", f"band{idx}_gain_db", round(gain, 1))
+        # one undo step per drag: the first move of a drag records it
+        first = self._eq_drag != idx
+        self._eq_drag = idx
+        fields = {"hz": round(hz, 1)}
+        if self._eq_values()[f"band{idx}_type"] not in ("Hi-pass", "Lo-pass", "Notch"):
+            fields["gain"] = round(gain, 1)
+        self._eq_set(idx, fields, record=first)
+
+    def _eq_q(self, idx, q):
+        # wheel ticks close together are one undo step
+        now = time.monotonic()
+        first = now - self._eq_wheel_at > 1.0
+        self._eq_wheel_at = now
+        self._eq_set(idx, {"q": q}, record=first)
+
+    def _eq_selected(self, idx):
+        self._eq_drag = None
+        if self.current_stage != "param_eq":
+            self._select_stage("param_eq")
+        self.spectrum.selected = idx
+        self.cleanup.stage.open_group(idx)
+        self.spectrum.update()
+
+    def _eq_group_opened(self, idx):
         if self.current_stage == "param_eq":
-            self.cleanup.stage.set_value(f"band{idx}_hz", round(hz, 1))
-            self.cleanup.stage.set_value(f"band{idx}_gain_db", round(gain, 1))
+            self.spectrum.selected = idx
+            self.spectrum.update()
+
+    def _eq_added(self, hz, gain):
+        values = self._eq_values()
+        free = next((i for i in range(stage_param_eq.BAND_COUNT) if values[f"band{i}_type"] == "Off"), None)
+        if free is None:
+            self.status_label.setText("All 16 EQ bands are in use. Right-click a point to turn one off.")
+            return
+        if self.current_stage != "param_eq":
+            self._select_stage("param_eq")
+        self._eq_set(free, {"type": "Bell", "hz": round(hz, 1), "gain": round(gain, 1), "q": 1.0})
+        if not values.get("enabled"):
+            self._param_changed("param_eq", "enabled", True)
+            self._select_stage("param_eq")
+            self.cleanup.stage.open_group(free)
 
     def _stage_action(self, stage_id, action):
         sr = self.project["sample_rate"] if self.project else 0
@@ -1223,6 +1328,7 @@ class MainWindow(QMainWindow):
         self._refresh_chain_list()
         if self.current_stage and self.current_stage != "matrix":
             self._select_stage(self.current_stage)
+        self._sync_eq_handles(self._eq_values())
         self._markers_changed()
         if self.mode == "lineup":
             self._refresh_lineup()
@@ -1242,14 +1348,34 @@ class MainWindow(QMainWindow):
         self.spectrum.markers = [r["hz"] for r in report.get("resonances", [])]
         d = AnalyzeDialog(report, self)
         d.apply_suggestion.connect(self._apply_suggestion)
+        d.apply_all.connect(self._apply_all_suggestions)
         d.exec()
 
+    def _apply_all_suggestions(self, suggestions):
+        """Every suggestion as one undo step."""
+        self._apply_suggestions(suggestions)
+        self.status_label.setText(f"Applied {len(suggestions)} suggestions. One Undo reverses them all.")
+
     def _apply_suggestion(self, s):
+        self._apply_suggestions([s])
+        self.status_label.setText(f"Applied: {s['title']}")
+
+    def _apply_suggestions(self, suggestions):
+        """Apply suggestions as a single undo step."""
+        self.undo.record(self.project)
+        self._batch = True
+        try:
+            for s in suggestions:
+                self._apply_one(s)
+        finally:
+            self._batch = False
+        self._refresh_chain_list()
+
+    def _apply_one(self, s):
         stage = s["stage"]
         changes = dict(s["changes"])
         notch = changes.pop("_add_notch", None)
         if notch:
-            self.undo.record(self.project)
             store = self.project.setdefault("live", {}).setdefault("param_eq", {})
             merged = stage_registry.values(self.project["live"], stage_param_eq)
             merged.update(store)
@@ -1263,8 +1389,6 @@ class MainWindow(QMainWindow):
         changes.setdefault("enabled", True)
         for k, v in changes.items():
             self._param_changed(stage, k, v)
-        self._refresh_chain_list()
-        self.status_label.setText(f"Applied: {s['title']}")
 
     # matrix project creation
     def create_matrix(self):
@@ -1403,3 +1527,11 @@ def _scroll(widget):
     s.setWidgetResizable(True)
     return s
 
+
+def _band_title(b):
+    """A band's toolbox title, so every band can be read without opening it."""
+    if b["type"] == "Off":
+        return f"Band {b['index'] + 1}: off"
+    hz = f"{b['hz'] / 1000:.2f} kHz" if b["hz"] >= 1000 else f"{b['hz']:.0f} Hz"
+    gain = "" if b["type"] in ("Hi-pass", "Lo-pass", "Notch") else f" {b['gain']:+.1f} dB"
+    return f"Band {b['index'] + 1}: {b['type']} {hz}{gain} Q {b['q']:.2f}"
