@@ -11,8 +11,10 @@
 * Export opens on the show's tags, then the tracks with "Verify each title", then render settings
 * Drift tracking and pin matching measure delays with GCC-PHAT in place of plain cross-correlation
 * Snap to transient tried and removed
+* File > Add files (next disc): appends more files to a source after its existing audio, as the next disc, with originals in a "Disc N" folder
+* Analysis: Apply all, and every Apply (single or all) is one Undo step
 
-Reasons for changes: the first interface did not make lining up sources understandable, had no trim and not enough zoom, and export never asked for tags or titles. GCC-PHAT: on the test pair, the offset left after automatic lineup dropped from 2.16 ms median to 0.14 ms, and pins from clicks up to 20 ms off land within 0.11 ms median. Snapping each click to its own nearest attack made pins worse (15 ms median against 2 ms), since an audience tape and a soundboard show the same hit differently.
+Reasons for changes: the first interface did not make lining up sources understandable, had no trim and not enough zoom, and export never asked for tags or titles. A second disc could not be added to a project after the first import, and analysis had no way to take every suggestion at once. GCC-PHAT: on the test pair, the offset left after automatic lineup dropped from 2.16 ms median to 0.14 ms, and pins from clicks up to 20 ms off land within 0.11 ms median. Snapping each click to its own nearest attack made pins worse (15 ms median against 2 ms), since an audience tape and a soundboard show the same hit differently.
 
 2026.12.09 - Playback fix
 

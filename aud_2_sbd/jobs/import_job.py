@@ -2,6 +2,10 @@
 
 Owns the order: copy, decode each file, join (always end to end, exactly as recorded), record
 file boundaries, and add split markers at file boundaries for an individual-tracks import.
+
+append() adds more files to a source that already has some (CD 2 of a two-CD set): they go on
+after the existing audio, so every time already on the timeline (markers, pins, song ends) stays
+put, and they get their own disc number for the tags and the info file.
 """
 from pathlib import Path
 
@@ -42,7 +46,8 @@ def run(ctx, project_folder, project, source_id, paths, mode="join"):
         rec["start_frame"] = int(starts[i])
         rec["frames"] = int(parts[i].shape[0])
         disc, track = import_files.disc_track_from_name(rec["original"])
-        rec["disc"], rec["track"] = disc, track
+        # joined files are one disc each (tape sides, sets) unless the names say otherwise
+        rec["disc"], rec["track"] = disc if disc else (None if mode == "tracks" else i + 1), track
     for i in range(len(parts)):
         (cache / f"decoded_s{source_id}_{i}.npy").unlink(missing_ok=True)
 
@@ -56,3 +61,61 @@ def run(ctx, project_folder, project, source_id, paths, mode="join"):
     project_store.save(project_folder, project)
     ctx.progress(1.0)
     return working_file.open_read(working_path(cache, source_id))
+
+
+def append(ctx, project_folder, project, source_id, paths, mode="join", disc=None):
+    """Add files after the source's existing audio. disc: the disc number for all of them (default:
+    the next one). Their originals go to "Disc N/" in the source folder, since rips of different
+    discs often reuse names like track01.flac."""
+    paths = [Path(p) for p in paths]
+    src = project_store.source(project, source_id)
+    if not src["files"]:
+        return run(ctx, project_folder, project, source_id, paths, mode)
+    rate = project["sample_rate"]
+    disc = int(disc or next_disc(src))
+    sub = f"Disc {disc}"
+    folder = project_store.source_folder(project_folder, project, source_id) / sub
+    cache = project_store.cache_dir(project_folder)
+    current = working_path(cache, source_id)
+    if not current.exists():
+        raise FileNotFoundError("This source's working file is missing. Reopen the project to rebuild it first.")
+
+    ctx.status(f"Copying disc {disc} originals")
+    records = import_files.copy_all(paths, folder, progress=ctx.sub(0.0, 0.15))
+    parts = [working_file.open_read(current)]
+    for i, (p, rec) in enumerate(zip(paths, records)):
+        ctx.status(f"Decoding {p.name}")
+        parts.append(input_decode.decode_to_working(
+            p, cache / f"decoded_s{source_id}_add{i}.npy", rate, 2, from_video=rec["kind"] == "video",
+            expected_seconds=rec["duration"], progress=ctx.sub(0.15 + 0.7 * i / len(paths), 0.7 / len(paths))))
+    ctx.status("Joining")
+    _, starts = join_files.join(parts, current, 2)
+    for i, rec in enumerate(records, start=1):
+        _, track = import_files.disc_track_from_name(rec["original"])
+        rec["original"] = f"{sub}/{rec['original']}"
+        rec["start_frame"] = int(starts[i])
+        rec["frames"] = int(parts[i].shape[0])
+        rec["disc"], rec["track"] = disc, track
+    for i in range(len(records)):
+        (cache / f"decoded_s{source_id}_add{i}.npy").unlink(missing_ok=True)
+    src["files"].extend(records)
+    if source_id == 1:
+        # a new disc starts a new track; an individual-tracks import starts one per file
+        markers = project.setdefault("markers", [])
+        for k, rec in enumerate(records):
+            if mode == "tracks" or k == 0:
+                split_markers.add(markers, rec["start_frame"] / rate,
+                                  import_files.title_from_record(rec) if mode == "tracks" else "")
+        if mode == "tracks":
+            project["splits_enabled"] = True
+    elif project.get("matrix"):
+        src["needs_recheck"] = True
+    project_store.save(project_folder, project)
+    ctx.progress(1.0)
+    return working_file.open_read(current)
+
+
+def next_disc(src):
+    """One past the highest disc number among the source's files."""
+    discs = [f.get("disc") or (i + 1 if src.get("import_mode") != "tracks" else 1) for i, f in enumerate(src["files"])]
+    return max(discs or [0]) + 1

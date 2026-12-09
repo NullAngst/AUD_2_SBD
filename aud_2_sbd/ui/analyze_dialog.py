@@ -1,4 +1,5 @@
-"""Analyze report: the measurements, and suggestions with an Apply button each. Nothing applies by itself."""
+"""Analyze report: the measurements, and suggestions with an Apply button each, plus Apply all.
+Nothing applies by itself."""
 import math
 
 from PyQt6.QtCore import pyqtSignal
@@ -12,6 +13,7 @@ def _f(v, unit="", digits=1):
 
 class AnalyzeDialog(QDialog):
     apply_suggestion = pyqtSignal(dict)
+    apply_all = pyqtSignal(list)          # every suggestion not applied yet, in order, as one undo step
 
     def __init__(self, report, parent=None):
         super().__init__(parent)
@@ -31,27 +33,44 @@ class AnalyzeDialog(QDialog):
         lay.addWidget(box)
         sbox = QGroupBox("Suggestions")
         slay = QVBoxLayout(sbox)
-        if not report.get("suggestions"):
+        self.suggestions = list(report.get("suggestions", []))
+        self.buttons = []
+        if not self.suggestions:
             slay.addWidget(QLabel("Nothing stands out against the target curve."))
-        for s in report.get("suggestions", []):
+        for s in self.suggestions:
             row = QWidget()
             r = QHBoxLayout(row)
             text = QLabel(f"<b>{s['title']}</b><br>{s['reason']}")
             text.setWordWrap(True)
             r.addWidget(text, 1)
             b = QPushButton("Apply")
-            b.clicked.connect(lambda _=False, sug=s, btn=None: self._apply(sug))
+            b.clicked.connect(lambda _=False, sug=s, btn=b: self._apply(sug, btn))
             r.addWidget(b)
+            self.buttons.append(b)
             slay.addWidget(row)
         scroll = QScrollArea()
         scroll.setWidget(sbox)
         scroll.setWidgetResizable(True)
         lay.addWidget(scroll, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        if self.suggestions:
+            self.all_btn = buttons.addButton("Apply all", QDialogButtonBox.ButtonRole.ActionRole)
+            self.all_btn.setToolTip("Every suggestion not applied yet, in the order listed. One Undo reverses them all.")
+            self.all_btn.clicked.connect(self._apply_all)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         lay.addWidget(buttons)
         self.resize(560, 600)
 
-    def _apply(self, suggestion):
+    def _apply(self, suggestion, button):
         self.apply_suggestion.emit(suggestion)
+        button.setText("Applied")
+
+    def _apply_all(self):
+        todo = [(s, b) for s, b in zip(self.suggestions, self.buttons) if b.text() != "Applied"]
+        if not todo:
+            return
+        self.apply_all.emit([s for s, _ in todo])
+        for _, b in todo:
+            b.setText("Applied")
+        self.all_btn.setText(f"Applied {len(todo)}")

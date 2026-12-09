@@ -24,6 +24,7 @@ from aud_2_sbd.core.undo_history import UndoHistory
 from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine,
                             repair_job)
 from aud_2_sbd.ui import themes
+from aud_2_sbd.ui.add_files_dialog import AddFilesDialog
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
 from aud_2_sbd.ui.cleanup_panel import CleanupPanel
 from aud_2_sbd.ui.create_matrix_dialog import CreateMatrixDialog
@@ -84,6 +85,7 @@ class MainWindow(QMainWindow):
         self.mix = None
         self.lineup_result = {}
         self.stop_at = None
+        self._batch = False                  # applying several changes as one undo step
         self.bridge = Bridge()
         self.bridge.progress.connect(lambda f: self.progress.setValue(int(f * 1000)))
         self.bridge.status.connect(lambda s: self.status_label.setText(s))
@@ -211,7 +213,9 @@ class MainWindow(QMainWindow):
         m = self.menuBar()
         f = m.addMenu("&File")
         for label, fn, key in (("New project...", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
-                               ("Create Matrix...", self.create_matrix, None), ("Export...", self.export, "Ctrl+E"),
+                               ("Create Matrix...", self.create_matrix, None),
+                               ("Add files (next disc)...", self.add_files, "Ctrl+Shift+I"),
+                               ("Export...", self.export, "Ctrl+E"),
                                ("Save preset...", self.save_preset, None)):
             a = QAction(label, self)
             if key:
@@ -342,6 +346,31 @@ class MainWindow(QMainWindow):
         self._run("import", lambda ctx: import_job.run(ctx, folder, project, 1, paths, mode), "Importing")
 
     def _done_import(self, _):
+        self._after_open()
+
+    def add_files(self):
+        """More files for a source already in the project: CD 2 of a set, a second tape."""
+        if not self.project:
+            QMessageBox.information(self, constants.APP_NAME, "Open or create a project first.")
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add files (next disc)")
+        if not paths:
+            return
+        nxt = {s["id"]: import_job.next_disc(s) for s in self.project["sources"]}
+        d = AddFilesDialog(paths, self.project, nxt, self)
+        if not d.exec():
+            return
+        v = d.values()
+        self.stop()
+        self.undo.record(self.project)
+        folder, project = self.folder, self.project
+        self._run("add_files", lambda ctx: import_job.append(ctx, folder, project, v["source_id"], v["paths"],
+                                                              v["mode"], v["disc"]),
+                  f"Adding disc {v['disc']}")
+
+    def _done_add_files(self, _):
+        self.status_label.setText("Files added after the existing audio. Rendering.")
+        self.repair_result = None
         self._after_open()
 
     def open_project(self):
@@ -927,7 +956,8 @@ class MainWindow(QMainWindow):
     def _param_changed(self, stage_id, key, value):
         if not self.project:
             return
-        self.undo.record(self.project)
+        if not self._batch:
+            self.undo.record(self.project)
         module = stage_registry.by_id(stage_id)
         store = self._store_for(module)
         store.setdefault(stage_id, {})[key] = value
@@ -1242,14 +1272,34 @@ class MainWindow(QMainWindow):
         self.spectrum.markers = [r["hz"] for r in report.get("resonances", [])]
         d = AnalyzeDialog(report, self)
         d.apply_suggestion.connect(self._apply_suggestion)
+        d.apply_all.connect(self._apply_all_suggestions)
         d.exec()
 
+    def _apply_all_suggestions(self, suggestions):
+        """Every suggestion as one undo step."""
+        self._apply_suggestions(suggestions)
+        self.status_label.setText(f"Applied {len(suggestions)} suggestions. One Undo reverses them all.")
+
     def _apply_suggestion(self, s):
+        self._apply_suggestions([s])
+        self.status_label.setText(f"Applied: {s['title']}")
+
+    def _apply_suggestions(self, suggestions):
+        """Apply suggestions as a single undo step."""
+        self.undo.record(self.project)
+        self._batch = True
+        try:
+            for s in suggestions:
+                self._apply_one(s)
+        finally:
+            self._batch = False
+        self._refresh_chain_list()
+
+    def _apply_one(self, s):
         stage = s["stage"]
         changes = dict(s["changes"])
         notch = changes.pop("_add_notch", None)
         if notch:
-            self.undo.record(self.project)
             store = self.project.setdefault("live", {}).setdefault("param_eq", {})
             merged = stage_registry.values(self.project["live"], stage_param_eq)
             merged.update(store)
@@ -1263,8 +1313,6 @@ class MainWindow(QMainWindow):
         changes.setdefault("enabled", True)
         for k, v in changes.items():
             self._param_changed(stage, k, v)
-        self._refresh_chain_list()
-        self.status_label.setText(f"Applied: {s['title']}")
 
     # matrix project creation
     def create_matrix(self):
