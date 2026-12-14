@@ -2,11 +2,12 @@
 then suggestions the user can apply or ignore."""
 import numpy as np
 
-from aud_2_sbd.core import (analyze_clipping, analyze_dropouts, analyze_loudness, analyze_spectrum, analyze_stereo,
-                            suggest_settings, target_curve, working_file)
+from aud_2_sbd.core import (analyze_bands, analyze_clipping, analyze_dropouts, analyze_loudness, analyze_spectrum,
+                            analyze_stereo, stage_problem_bands, stage_registry, suggest_settings, target_curve,
+                            working_file)
 
 
-def run(ctx, audio_path, sr, target_points=None):
+def run(ctx, audio_path, sr, target_points=None, problem_band_values=None):
     x = working_file.open_read(audio_path)
     ctx.status("Measuring loudness")
     report = analyze_loudness.analyze(x, sr)
@@ -24,6 +25,9 @@ def run(ctx, audio_path, sr, target_points=None):
     bands, levels = analyze_spectrum.third_octave_bands(f, p, sr)
     report["bands_hz"] = bands.tolist()
     report["bands_db_norm"] = analyze_spectrum.normalize_mid(bands, levels).tolist()
+    edges = stage_registry.values({"problem_bands": problem_band_values or {}}, stage_problem_bands)
+    report["band_levels"] = analyze_bands.levels(x, sr, edges)
+    report["band_levels_values"] = analyze_bands.as_stage_values(report["band_levels"])
     points = target_points or target_curve.DEFAULT_POINTS
     report["target_db"] = target_curve.curve_at(bands, points).tolist()
     report["resonances"] = analyze_spectrum.resonances(f, p)

@@ -34,6 +34,10 @@ LSP_COMPRESSOR = "Compressor Stereo"
 LSP_DEESSER = "Deesser Stereo"
 LSP_EXPANDER = "Expander Stereo"
 LSP_LIMITER = "Limiter Stereo"
+# Set on every load. LSP's multiband compressor ships with its detector tilted ("Pink BT"),
+# which made it hear 4 kHz about 21 dB and 100 Hz about 9 dB louder than they are, so every
+# threshold acted far below where it was set.
+LSP_LOAD_DEFAULTS = {LSP_MULTIBAND_COMPRESSOR: {"envelope_boost": "None"}}
 
 # Audio formats
 SOURCE_TYPES = ("SBD", "AUD", "Video", "Other")
@@ -118,3 +122,10 @@ SPEED_CENTS_RANGE = (-300.0, 300.0)
 
 # Themes
 THEMES = ("Light", "Dark")
+
+# Problem bands: band levels measured from the recording, thresholds set relative to them
+BAND_LEVEL_WINDOW_S = 0.05      # short-term RMS, close to the compressor's own detector
+BAND_LEVEL_CHUNK_S = 8.0        # long recordings are sampled in chunks this long
+BAND_LEVEL_CHUNKS = 48
+BAND_LEVEL_FLOOR_DB = 45.0      # windows this far under the loudest are silence or fades
+SUGGEST_MAX_BAND_OFFSET_DB = 3.0   # analysis never suggests a static band cut or boost past this

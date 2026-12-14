@@ -10,11 +10,12 @@ SPEC = StageSpec(
     help="Mark a stretch that is only noise (tape hiss before the music, crowd between songs) "
          "and Learn profile. Without a profile the quietest 2 seconds are used.",
     params=(
-        Param("amount_pct", "Reduction amount", 60.0, minimum=0.0, maximum=100.0, step=1.0, unit="%"),
+        Param("amount_pct", "Reduction amount", 50.0, minimum=0.0, maximum=100.0, step=1.0, unit="%"),
         Param("sensitivity", "Sensitivity (std. dev.)", 1.5, minimum=0.5, maximum=4.0, step=0.1,
               help="Lower treats more of the signal as noise."),
-        Param("above_hz", "Only above", 0.0, minimum=0.0, maximum=12000.0, step=100.0, unit="Hz",
-              help="0 works on the full range. 4000 to 6000 targets tape hiss and leaves the music body alone."),
+        Param("above_hz", "Only above", 4000.0, minimum=0.0, maximum=12000.0, step=100.0, unit="Hz",
+              help="4000 to 6000 targets tape hiss and leaves the music body alone. 0 works on the full range, "
+                   "which on an audience recording also eats into the music (bass and body thin out)."),
         Param("freq_smooth_hz", "Frequency smoothing", 500.0, minimum=0.0, maximum=2000.0, step=50.0, unit="Hz"),
         Param("time_smooth_ms", "Time smoothing", 50.0, minimum=0.0, maximum=500.0, step=10.0, unit="ms"),
         Param("stationary", "Steady noise (hiss)", True, kind="bool",
@@ -39,7 +40,7 @@ def quietest_clip(audio, sr, seconds=2.0, hop_s=0.5):
 
 
 def _reduce(x, sr, clip, params):
-    amount = float(params.get("amount_pct", 60.0)) / 100
+    amount = float(params.get("amount_pct", 50.0)) / 100
     out = np.empty_like(x)
     for c in range(x.shape[1]):
         out[:, c] = nr.reduce_noise(
@@ -56,7 +57,7 @@ def process(block, sr, params, ctx):
     clip = np.asarray(ctx.get("noise_clip"), dtype=np.float32) if ctx.get("noise_clip") is not None else None
     if clip is None or len(clip) < sr // 4:
         clip = quietest_clip(x, sr)
-    above = float(params.get("above_hz", 0.0))
+    above = float(params.get("above_hz", 4000.0))
     if above <= 0:
         return _reduce(x, sr, clip, params).astype(np.float32)
     # Linkwitz-Riley split (zero phase): only the top band is cleaned

@@ -17,9 +17,10 @@ from PyQt6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QInputDialo
                              QTabWidget, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import (app_settings, demucs_external, export_render, lane_mix, live_chain, original_copy, presets,
+from aud_2_sbd.core import (analyze_bands, app_settings, demucs_external, export_render, lane_mix, live_chain, original_copy, presets,
                             project_store, repair_cache, run_map, source_slots, speed_estimate, split_markers,
-                            stage_azimuth, stage_param_eq, stage_reference_match, stage_registry, stage_stems,
+                            stage_azimuth, stage_param_eq, stage_problem_bands, stage_reference_match, stage_registry,
+                            stage_stems,
                             pin_match, sync_pins, waveform_pyramid, working_file)
 from aud_2_sbd.core.undo_history import UndoHistory
 from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine,
@@ -977,6 +978,9 @@ class MainWindow(QMainWindow):
                 self.engine.update_stage(self.project["live"], stage_id, self.project["sample_rate"], ctx)
             if key == "enabled":
                 self._refresh_chain_list()
+            if (stage_id == "problem_bands" and key.endswith("_mode") and value != "Off" and self.job is None
+                    and not stage_problem_bands.measured(stage_registry.values(store, module), key[:-5])):
+                self._measure_band_levels(stage_registry.values(store, module))
             if stage_id == "param_eq":
                 if key.startswith("band") and not self._batch:
                     self.spectrum.selected = int(key[4:key.index("_")])
@@ -1110,11 +1114,33 @@ class MainWindow(QMainWindow):
                 f, db = stage_reference_match.curve(proc, r, sr, sr, values)
                 return stage_reference_match.fir(f, db, sr), f, db
             self._run("refmatch", work, "Measuring the reference curve")
+        elif stage_id == "problem_bands":
+            self._measure_band_levels(values)
         elif stage_id == "loudness":
             proc, live = self.engine.processed, copy.deepcopy(self.project.get("live"))
             ctx_fir = {"reference_fir": self.reference_firs.get("live")}
             self._run("loudness", lambda ctx: export_render.measure(proc, sr, live, ctx_fir, ctx.progress),
                       "Measuring loudness")
+
+    def _measure_band_levels(self, values):
+        if self.engine.processed is None:
+            QMessageBox.information(self, "Problem bands", "Wait for the render, then Measure again.")
+            return
+        proc, sr = self.engine.processed, self.project["sample_rate"]
+        self._run("bandlevels", lambda _ctx: analyze_bands.levels(proc, sr, values), "Measuring band levels")
+
+    def _done_bandlevels(self, band_levels):
+        """One undo step; the stage's thresholds follow the new levels at once."""
+        self.undo.record(self.project)
+        self._batch = True
+        try:
+            for k, v in analyze_bands.as_stage_values(band_levels).items():
+                self._param_changed("problem_bands", k, v)
+        finally:
+            self._batch = False
+        if self.current_stage == "problem_bands":
+            self._select_stage("problem_bands")
+        self.status_label.setText("Band levels measured. Problem bands now acts relative to this recording.")
 
     def _stage_input_path(self, stage_id):
         if self.repair_result:
@@ -1341,7 +1367,8 @@ class MainWindow(QMainWindow):
         if not path:
             return
         sr = self.project["sample_rate"]
-        self._run("analyze", lambda ctx: analyze_job.run(ctx, path, sr), "Analyzing")
+        pb = dict((self.project.get("live") or {}).get("problem_bands", {}))
+        self._run("analyze", lambda ctx: analyze_job.run(ctx, path, sr, problem_band_values=pb), "Analyzing")
 
     def _done_analyze(self, report):
         self.report = report

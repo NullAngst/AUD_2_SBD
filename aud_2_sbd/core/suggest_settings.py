@@ -1,7 +1,13 @@
 """Turn analysis results into suggestions the user can apply or ignore. Nothing applies by itself."""
 import numpy as np
 
+from aud_2_sbd import constants
 from aud_2_sbd.core import target_curve
+
+
+def _offset(diff):
+    """Half the measured excess, capped: the dynamic mode does the rest only when the band is loud."""
+    return round(float(np.clip(diff / 2, -constants.SUGGEST_MAX_BAND_OFFSET_DB, constants.SUGGEST_MAX_BAND_OFFSET_DB)), 1)
 
 
 def _band_diff(bands, levels, lo, hi, points):
@@ -15,6 +21,7 @@ def suggest(report, points=target_curve.DEFAULT_POINTS):
     """report: output of the analyze job. Returns a list of suggestions:
     {"title", "reason", "stage", "changes": {param: value}}."""
     out = []
+    measured = report.get("band_levels_values", {})   # Problem bands thresholds follow these
     bands = np.asarray(report["bands_hz"])
     levels = np.asarray(report["bands_db_norm"])
 
@@ -22,25 +29,26 @@ def suggest(report, points=target_curve.DEFAULT_POINTS):
     if bass > 3:
         out.append({"title": "Blown out bass", "stage": "problem_bands",
                     "reason": f"Bass is {bass:.1f} dB over target between 50 and 160 Hz.",
-                    "changes": {"bass_mode": "Tame loud", "bass_threshold_db": -24.0,
-                                "bass_ratio": 3.0, "bass_offset_db": -min(bass / 2, 6.0)}})
+                    "changes": {**measured, "bass_mode": "Tame loud", "bass_above_db": 0.0,
+                                "bass_ratio": 3.0, "bass_offset_db": -_offset(bass)}})
     elif bass < -3:
         out.append({"title": "Not enough bass", "stage": "problem_bands",
                     "reason": f"Bass is {-bass:.1f} dB under target between 50 and 160 Hz.",
-                    "changes": {"bass_mode": "Lift quiet", "bass_offset_db": min(-bass / 2, 6.0)}})
+                    "changes": {**measured, "bass_mode": "Lift quiet", "bass_above_db": 0.0,
+                                "bass_offset_db": _offset(-bass)}})
 
     mud = _band_diff(bands, levels, 200, 500, points)
     if mud > 2:
         out.append({"title": "Muddy mids", "stage": "problem_bands",
                     "reason": f"200 to 500 Hz sits {mud:.1f} dB over target.",
-                    "changes": {"mud_mode": "Tame loud", "mud_threshold_db": -30.0, "mud_ratio": 2.5,
-                                "mud_offset_db": -min(mud / 2, 4.0)}})
+                    "changes": {**measured, "mud_mode": "Tame loud", "mud_above_db": 0.0, "mud_ratio": 2.0,
+                                "mud_offset_db": -_offset(mud)}})
 
     harsh = _band_diff(bands, levels, 2000, 6300, points)
     if harsh > 3:
         out.append({"title": "Blown out highs", "stage": "problem_bands",
                     "reason": f"2 to 6 kHz is {harsh:.1f} dB over target.",
-                    "changes": {"harsh_mode": "Tame loud", "harsh_threshold_db": -30.0, "harsh_ratio": 3.0}})
+                    "changes": {**measured, "harsh_mode": "Tame loud", "harsh_above_db": 0.0, "harsh_ratio": 3.0}})
 
     air = _band_diff(bands, levels, 8000, 16000, points)
     if air < -4:
