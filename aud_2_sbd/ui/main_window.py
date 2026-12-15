@@ -1,48 +1,43 @@
-"""Main window: mode bar on top (Line up, Clean up, Tracks, Export), the timeline in the middle,
-the inspector for the current mode on the right, transport and meters at the bottom.
+"""Main window: five steps across the top (Add audio, Line up, Clean up, Tracks, Export), one page
+per step, Back and Next at the bottom.
 
-Draws and calls jobs. Line up shows track 1 (the timeline) over the source being lined up and
-plays them together through the current pins. Clean up and Tracks show what is heard: the
-repair output, or the built matrix.
+Owns the project, the jobs, playback and undo; the pages draw and emit what the user did. Clean up
+and Tracks play what is heard: the repair output, or the built blend for several recordings.
 """
 import copy
 import time
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
-                             QProgressBar, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStatusBar,
-                             QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
+                             QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import (analyze_bands, app_settings, demucs_external, export_render, lane_mix, live_chain, original_copy, presets,
-                            project_store, repair_cache, run_map, source_slots, speed_estimate, split_markers,
-                            stage_azimuth, stage_param_eq, stage_problem_bands, stage_reference_match, stage_registry,
-                            stage_stems,
-                            pin_match, sync_pins, waveform_pyramid, working_file)
+from aud_2_sbd.core import (analyze_bands, app_settings, demucs_external, eq_response, export_render, goal_controls,
+                            live_chain, original_copy, presets, project_store, repair_cache, source_slots,
+                            speed_estimate, split_markers, stage_azimuth, stage_graphic_eq, stage_param_eq,
+                            stage_problem_bands, stage_reference_match, stage_registry, stage_stems, waveform_pyramid,
+                            working_file)
 from aud_2_sbd.core.undo_history import UndoHistory
-from aud_2_sbd.jobs import (analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine,
-                            repair_job)
+from aud_2_sbd.jobs import analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine
+from aud_2_sbd.jobs import repair_job
 from aud_2_sbd.ui import themes
 from aud_2_sbd.ui.add_files_dialog import AddFilesDialog
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
-from aud_2_sbd.ui.cleanup_panel import CleanupPanel
-from aud_2_sbd.ui.create_matrix_dialog import CreateMatrixDialog
-from aud_2_sbd.ui.export_dialog import ExportDialog
-from aud_2_sbd.ui.import_dialog import ImportDialog
-from aud_2_sbd.ui.lineup_panel import LineupPanel
-from aud_2_sbd.ui.meters import Meters
-from aud_2_sbd.ui.mix_panel import MixPanel
-from aud_2_sbd.ui.new_project_dialog import NewProjectDialog
+from aud_2_sbd.ui.eq_curve import FREQS
+from aud_2_sbd.ui.manual_lineup_dialog import ManualLineupDialog
+from aud_2_sbd.ui.page_add import AddPage, media_in
+from aud_2_sbd.ui.page_cleanup import CleanupPage
+from aud_2_sbd.ui.page_export import ExportPage
+from aud_2_sbd.ui.page_lineup import LineupPage
+from aud_2_sbd.ui.page_tracks import TracksPage
+from aud_2_sbd.ui.paste_titles_dialog import PasteTitlesDialog
 from aud_2_sbd.ui.preferences_dialog import PreferencesDialog
-from aud_2_sbd.ui.spectrum_view import SpectrumView
-from aud_2_sbd.ui.timeline_view import TimelineView
-from aud_2_sbd.ui.tracks_panel import TracksPanel
-from aud_2_sbd.ui.transport_bar import TransportBar, clock
+from aud_2_sbd.ui.step_bar import STEPS, StepBar
 
-MODES = (("lineup", "Line up"), ("cleanup", "Clean up"), ("tracks", "Tracks"))
+ADD, LINEUP, CLEANUP, TRACKS, EXPORT = range(5)
 
 
 class Bridge(QObject):
@@ -61,7 +56,7 @@ class MainWindow(QMainWindow):
         self.dark = themes.apply(app, self.settings.get("theme", "System"))
         self.ai_build = stage_stems.available()
         self.setWindowTitle(constants.APP_NAME + (" (AI)" if self.ai_build else ""))
-        self.resize(1500, 920)
+        self.resize(1440, 920)
         self.project = None
         self.folder = None
         self.undo = UndoHistory()
@@ -70,26 +65,19 @@ class MainWindow(QMainWindow):
         self.chain = None
         self.repair_result = None
         self.result_path = None
-        self.report = None
         self.current_stage = None
         self.current_source = 1
         self.delta = None
         self.job = None
+        self.on_done = {}
         self.reference_firs = {}
-        self.mode = "cleanup"
-        self.pyramids = {}                   # audio path -> Pyramid
-        self.lane_audio = {}                 # source id -> (path, memmap)
-        self.track2 = None                   # source being lined up
-        self.cursors = {0: None, 1: None}    # lane 0 in timeline s, lane 1 in track 2's source s
-        self.active_lane = 0
-        self.match_on = True
-        self.solo = "both"
-        self.mix = None
-        self.lineup_result = {}
+        self.pyramids = {}
+        self.step = ADD
         self.stop_at = None
-        self._batch = False                  # applying several changes as one undo step
-        self._eq_drag = None                 # band being dragged on the spectrum
+        self._batch = False
+        self._editing = None                 # (what, since) of the drag in progress: one undo step per drag
         self._eq_wheel_at = 0.0
+        self.graphic_measurer = eq_response.GraphicMeasurer()
         self.bridge = Bridge()
         self.bridge.progress.connect(lambda f: self.progress.setValue(int(f * 1000)))
         self.bridge.status.connect(lambda s: self.status_label.setText(s))
@@ -102,112 +90,112 @@ class MainWindow(QMainWindow):
         self.repair_timer = QTimer(self)
         self.repair_timer.setSingleShot(True)
         self.repair_timer.timeout.connect(self._render_repair)
+        self.curve_timer = QTimer(self)
+        self.curve_timer.setSingleShot(True)
+        self.curve_timer.timeout.connect(self._update_graphic_curve)
         self.ui_timer = QTimer(self)
         self.ui_timer.timeout.connect(self._tick)
         self.ui_timer.start(33)
-        self._set_mode("cleanup")
+        self._go(ADD)
 
-    # layout
+    # ------------------------------------------------------------------ layout
     def _build_ui(self):
         central = QWidget()
         root = QVBoxLayout(central)
-        root.setContentsMargins(4, 4, 4, 4)
-
+        root.setContentsMargins(16, 10, 16, 10)
         bar = QHBoxLayout()
+        name = QLabel(constants.APP_NAME)
+        name.setStyleSheet("font-size: 17px; font-weight: 700;")
+        bar.addWidget(name)
         self.project_label = QLabel("No project open")
-        self.project_label.setStyleSheet("font-weight: bold;")
+        self.project_label.setEnabled(False)
         bar.addWidget(self.project_label)
         bar.addStretch(1)
-        self.mode_group = QButtonGroup(self)
-        self.mode_buttons = {}
-        for key, label in MODES:
+        for label, fn in (("Undo", self.do_undo), ("Redo", self.do_redo), ("New project", self.new_project),
+                          ("Open project", self.open_project), ("Settings", self.preferences)):
             b = QPushButton(label)
-            b.setCheckable(True)
-            b.clicked.connect(lambda _=False, k=key: self._set_mode(k))
-            self.mode_group.addButton(b)
-            self.mode_buttons[key] = b
+            b.setMinimumHeight(34)
+            b.clicked.connect(fn)
             bar.addWidget(b)
-        export = QPushButton("Export")
-        export.setToolTip("Ctrl+E")
-        export.clicked.connect(self.export)
-        bar.addWidget(export)
         root.addLayout(bar)
+        self.steps = StepBar()
+        self.steps.step_clicked.connect(self._go)
+        root.addWidget(self.steps)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        vsplit = QSplitter(Qt.Orientation.Vertical)
-        self.timeline = TimelineView()
-        self.timeline.lane_clicked.connect(self._lane_clicked)
-        self.timeline.seek.connect(self._seek)
-        self.timeline.loop_changed.connect(self._loop_changed)
-        self.timeline.marker_moved.connect(self._marker_moved)
-        self.timeline.pin_moved.connect(self._pin_moved)
-        self.timeline.view_changed.connect(lambda: self.transport.set_zoom(self.timeline.zoom_fraction()))
-        vsplit.addWidget(self.timeline)
-        self.spectrum = SpectrumView()
-        self.spectrum.dark = self.dark
-        self.spectrum.band_dragged.connect(self._eq_dragged)
-        self.spectrum.band_q.connect(self._eq_q)
-        self.spectrum.band_selected.connect(self._eq_selected)
-        self.spectrum.band_added.connect(self._eq_added)
-        self.spectrum.band_off.connect(lambda i: self._eq_set(i, {"type": "Off"}))
-        vsplit.addWidget(self.spectrum)
-        vsplit.setSizes([560, 260])
-        ll.addWidget(vsplit, 1)
-        self.meters = Meters()
-        ll.addWidget(self.meters)
-        split.addWidget(left)
+        self.pages = QStackedWidget()
+        self.add_page = AddPage()
+        self.add_page.start.connect(self._start_project)
+        self.add_page.add_disc.connect(self.add_files)
+        self.add_page.add_recording.connect(self.add_recording)
+        self.lineup_page = LineupPage()
+        self.lineup_page.auto_lineup.connect(self.auto_lineup)
+        self.lineup_page.build_blend.connect(self.build_blend)
+        self.lineup_page.fix_by_hand.connect(self.fix_by_hand)
+        self.lineup_page.play_at.connect(self._play_at)
+        self.lineup_page.steady_changed.connect(self._steady_changed)
+        self.lineup_page.layer_changed.connect(self._layer_changed)
+        self.cleanup_page = CleanupPage()
+        cp = self.cleanup_page
+        cp.suggest.clicked.connect(self.suggest)
+        cp.goals.changed.connect(self._goal_changed)
+        cp.eq.graphic.changed.connect(self._graphic_changed)
+        cp.eq.parametric.band_changed.connect(self._eq_band_changed)
+        cp.eq.parametric.add_band.connect(lambda: self._eq_added(1000.0, 0.0))
+        cp.eq.flat.clicked.connect(self._eq_flat)
+        graph = cp.eq.parametric.graph
+        graph.dark = self.dark
+        graph.band_dragged.connect(self._eq_dragged)
+        graph.band_q.connect(self._eq_q)
+        graph.band_added.connect(self._eq_added)
+        graph.band_off.connect(lambda i: self._eq_set(i, {"type": "Off"}))
+        cp.chain.chain_list.stage_selected.connect(self._select_stage)
+        cp.chain.chain_list.stage_toggled.connect(lambda sid, on: self._param_changed(sid, "enabled", on))
+        cp.chain.chain_list.source_changed.connect(self._source_changed)
+        cp.chain.analyze.clicked.connect(self.analyze)
+        cp.chain.stage.changed.connect(self._param_changed)
+        cp.chain.stage.action.connect(self._stage_action)
+        cp.chain.stage.delta_toggled.connect(self._delta_toggled)
+        self.tracks_page = TracksPage()
+        tp = self.tracks_page
+        tp.add_split.connect(self.add_marker)
+        tp.remove_split.connect(self._remove_marker)
+        tp.title_changed.connect(self._title_changed)
+        tp.hear_split.connect(lambda t: self.play_span(max(t - 3.0, 0.0), 6.0))
+        tp.paste_titles.connect(self._paste_titles)
+        tp.splits_toggled.connect(self._splits_toggled)
+        for listen in (cp.listen, tp.listen):
+            listen.play_pause.connect(self.play_pause)
+            listen.loop_toggled.connect(self._loop_toggled)
+            listen.timeline.seek.connect(self._seek)
+            listen.timeline.lane_clicked.connect(lambda _lane, t, _ts: self._seek(t))
+            listen.timeline.loop_changed.connect(self._loop_changed)
+            listen.timeline.marker_moved.connect(self._marker_moved)
+        cp.listen.compare.connect(self._ab_toggled)
+        cp.listen.removed_toggled.connect(self._removed_toggled)
+        self.export_page = ExportPage()
+        self.export_page.play_from.connect(self.play_span)
+        self.export_page.stop_playback.connect(lambda: (self.engine.pause(), setattr(self, "stop_at", None)))
+        self.export_page.export.connect(self.export)
+        for p in (self.add_page, self.lineup_page, self.cleanup_page, self.tracks_page, self.export_page):
+            self.pages.addWidget(p)
+        root.addWidget(self.pages, 1)
 
-        self.inspector = QStackedWidget()
-        self.lineup_tabs = QTabWidget()
-        self.lineup = LineupPanel()
-        self.lineup.request.connect(self._lineup_request)
-        self.lineup_tabs.addTab(_scroll(self.lineup), "Line up")
-        self.mix_holder = QWidget()
-        QVBoxLayout(self.mix_holder)
-        self.lineup_tabs.addTab(_scroll(self.mix_holder), "Mix")
-        self.inspector.addWidget(self.lineup_tabs)
-        self.cleanup = CleanupPanel()
-        self.cleanup.chain_list.stage_selected.connect(self._select_stage)
-        self.cleanup.chain_list.stage_toggled.connect(lambda sid, on: self._param_changed(sid, "enabled", on))
-        self.cleanup.chain_list.source_changed.connect(self._source_changed)
-        self.cleanup.analyze.clicked.connect(self.analyze)
-        self.cleanup.stage.changed.connect(self._param_changed)
-        self.cleanup.stage.action.connect(self._stage_action)
-        self.cleanup.stage.delta_toggled.connect(self._delta_toggled)
-        self.cleanup.stage.group_opened.connect(self._eq_group_opened)
-        self.inspector.addWidget(self.cleanup)
-        self.tracks = TracksPanel()
-        self.tracks.changed.connect(self._markers_changed)
-        self.tracks.add_at_playhead.connect(self.add_marker)
-        self.tracks.add_end_at_playhead.connect(lambda: self._song_end_key(1))
-        self.tracks.remove_marker.connect(self._remove_marker)
-        self.tracks.goto.connect(lambda t: (self._seek(t), self.timeline.center_on(t)))
-        self.tracks.splits_toggled.connect(self._splits_toggled)
-        self.inspector.addWidget(self.tracks)
-        self.inspector.setMinimumWidth(400)
-        split.addWidget(self.inspector)
-        split.setSizes([1060, 440])
-        root.addWidget(split, 1)
-
-        self.transport = TransportBar()
-        self.transport.play_pause.connect(self.play_pause)
-        self.transport.stop.connect(self.stop)
-        self.transport.to_start.connect(lambda: (self._seek(0.0), self.timeline.center_on(0.0)))
-        self.transport.loop_toggled.connect(self._loop_toggled)
-        self.transport.ab_toggled.connect(self._ab_toggled)
-        self.transport.bypass_toggled.connect(lambda v: setattr(self.engine, "bypass", v))
-        self.transport.level_match_toggled.connect(lambda v: setattr(self.engine, "level_match", v))
-        self.transport.solo_changed.connect(self._solo_changed)
-        self.transport.zoom_changed.connect(self.timeline.set_zoom_fraction)
-        self.transport.zoom_fit.connect(self.timeline.zoom_to_fit)
-        root.addWidget(self.transport)
+        nav = QHBoxLayout()
+        self.back = QPushButton("Back")
+        self.back.setMinimumSize(110, 42)
+        self.back.clicked.connect(lambda: self._go(self._prev_step()))
+        self.next = QPushButton("Next")
+        self.next.setMinimumSize(200, 42)
+        self.next.setDefault(True)
+        self.next.clicked.connect(self._next)
+        nav.addWidget(self.back)
+        nav.addStretch(1)
+        nav.addWidget(self.next)
+        root.addLayout(nav)
         self.setCentralWidget(central)
 
         sb = QStatusBar()
-        self.status_label = QLabel("Start with File > New project or File > Create Matrix.")
+        self.status_label = QLabel("Start by adding your recording.")
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setMaximumWidth(260)
@@ -221,10 +209,9 @@ class MainWindow(QMainWindow):
     def _build_menu(self):
         m = self.menuBar()
         f = m.addMenu("&File")
-        for label, fn, key in (("New project...", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
-                               ("Create Matrix...", self.create_matrix, None),
-                               ("Add files (next disc)...", self.add_files, "Ctrl+Shift+I"),
-                               ("Export...", self.export, "Ctrl+E"),
+        for label, fn, key in (("New project", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
+                               ("Add files to a recording (next disc)...", self.add_files, "Ctrl+Shift+I"),
+                               ("Export...", lambda: self._go(EXPORT), "Ctrl+E"),
                                ("Save preset...", self.save_preset, None)):
             a = QAction(label, self)
             if key:
@@ -239,7 +226,7 @@ class MainWindow(QMainWindow):
         f.addAction(q)
         e = m.addMenu("&Edit")
         for label, fn, key in (("Undo", self.do_undo, "Ctrl+Z"), ("Redo", self.do_redo, "Ctrl+Shift+Z"),
-                               ("Preferences...", self.preferences, None)):
+                               ("Settings...", self.preferences, None)):
             a = QAction(label, self)
             if key:
                 a.setShortcut(QKeySequence(key))
@@ -253,27 +240,30 @@ class MainWindow(QMainWindow):
         h.addAction(about)
 
     def _shortcuts(self):
-        keys = (("Space", self.play_pause), ("B", lambda: self.transport.ab_btn.toggle()),
-                ("L", lambda: self.transport.loop_btn.toggle()), ("M", self.add_marker),
-                ("D", self._toggle_delta_key), ("1", lambda: self._pin_key(1)), ("2", lambda: self._pin_key(2)),
-                ("Shift+1", lambda: self._song_end_key(1)), ("!", lambda: self._song_end_key(1)),
-                ("Shift+2", lambda: self._song_end_key(2)), ("@", lambda: self._song_end_key(2)),
-                ("[", lambda: self._nudge(-1.0)), ("]", lambda: self._nudge(1.0)),
-                ("Shift+[", lambda: self._nudge("-s")), ("{", lambda: self._nudge("-s")),
-                ("Shift+]", lambda: self._nudge("+s")), ("}", lambda: self._nudge("+s")),
-                ("+", lambda: self.timeline.zoom(0.5)), ("=", lambda: self.timeline.zoom(0.5)),
-                ("-", lambda: self.timeline.zoom(2.0)), ("Z", self.timeline.zoom_to_fit),
-                ("Home", lambda: (self._seek(0.0), self.timeline.center_on(0.0))))
+        keys = (("Space", self.play_pause), ("B", self._toggle_ab), ("L", self._toggle_loop),
+                ("M", self.add_marker), ("D", self._toggle_removed), ("Home", lambda: self._seek(0.0)),
+                ("+", lambda: self._timeline().zoom(0.5)), ("=", lambda: self._timeline().zoom(0.5)),
+                ("-", lambda: self._timeline().zoom(2.0)), ("Z", lambda: self._timeline().zoom_to_fit()))
         for key, fn in keys:
             QShortcut(QKeySequence(key), self, activated=fn)
 
-    # jobs
-    def _run(self, name, fn, label):
+    def _timeline(self):
+        return (self.tracks_page if self.step == TRACKS else self.cleanup_page).listen.timeline
+
+    def pyramid_cache(self, path):
+        p = Path(path)
+        st = p.stat()
+        return project_store.cache_dir(self.folder) / "peaks" / f"{p.stem}_{st.st_size}_{int(st.st_mtime)}.npz"
+
+    # ------------------------------------------------------------------ jobs
+    def run_job(self, name, fn, label, on_done=None):
         if self.job is not None:
             QMessageBox.information(self, constants.APP_NAME, "Wait for the current job to finish, or cancel it.")
             return False
         ctx = job_runner.JobContext(on_progress=self.bridge.progress.emit, on_status=self.bridge.status.emit)
         self.job = (name, ctx)
+        if on_done:
+            self.on_done[name] = on_done
         self.status_label.setText(label)
         self.progress.setValue(0)
         job_runner.start(fn, ctx, on_done=lambda r: self.bridge.done.emit(name, r),
@@ -286,6 +276,7 @@ class MainWindow(QMainWindow):
 
     def _job_error(self, name, msg):
         self.job = None
+        self.on_done.pop(name, None)
         self.progress.setValue(0)
         self.status_label.setText(f"{name} stopped: {msg}")
         if msg != "Cancelled":
@@ -294,71 +285,135 @@ class MainWindow(QMainWindow):
     def _job_done(self, name, result):
         self.job = None
         self.progress.setValue(1000)
-        handler = getattr(self, f"_done_{name}", None)
+        handler = self.on_done.pop(name, None) or getattr(self, f"_done_{name}", None)
         if handler:
             handler(result)
         if self.repair_timer.property("pending"):
             self.repair_timer.setProperty("pending", False)
             self.repair_timer.start(50)
 
-    # modes
-    def _set_mode(self, mode):
-        matrix = bool(self.project and self.project.get("matrix"))
-        if mode == "lineup" and not matrix:
-            mode = "cleanup"
-        self.mode_buttons["lineup"].setVisible(matrix)
-        self.mode_buttons[mode].setChecked(True)
-        previous, self.mode = self.mode, mode
-        self.inspector.setCurrentIndex({"lineup": 0, "cleanup": 1, "tracks": 2}[mode])
-        self.transport.set_mode(mode)
-        self.spectrum.setVisible(mode == "cleanup")
-        if not self.project:
-            return
-        if mode == "lineup":
-            self.engine.pause()
-            self._show_mix_panel()
-            self._load_lanes()
-        elif previous == "lineup" or self.timeline.lanes == [] or mode != previous:
-            self._show_result_lane()
+    # ------------------------------------------------------------------ steps
+    def _multi(self):
+        return bool(self.project and len(self.project["sources"]) > 1)
 
-    # project lifecycle
-    def new_project(self):
-        d = NewProjectDialog(self)
-        if not d.exec():
+    def _blend_ready(self):
+        return bool(self.project and matrix_job.output_path(self.project)
+                    and not self.project.get("matrix_settings", {}).get("stale"))
+
+    def _prev_step(self):
+        s = self.step - 1
+        if s == LINEUP and not self._multi():
+            s = ADD
+        return max(s, ADD)
+
+    def _next_step(self):
+        s = self.step + 1
+        if s == LINEUP and not self._multi():
+            s = CLEANUP
+        return min(s, EXPORT)
+
+    def _next(self):
+        if self.step == ADD and not self.project:
+            problem = self.add_page.try_start()
+            if problem:
+                QMessageBox.information(self, "Add audio", problem)
             return
-        v = d.values()
-        if v["multi"]:
-            paths, _ = QFileDialog.getOpenFileNames(self, "Import multiple files")
-            if not paths:
-                return
-            idlg = ImportDialog(paths, self)
-            if not idlg.exec():
-                return
-            iv = idlg.values()
-            paths, mode = iv["paths"], iv["mode"]
+        if self.step == LINEUP and not self._blend_ready():
+            if any(not s.get("runs") for s in self.project["sources"][1:]):
+                self.auto_lineup()
+            else:
+                self.build_blend()
+            return
+        if self.step == EXPORT:
+            self.export_page._export()
+            return
+        self._go(self._next_step())
+
+    def _go(self, step):
+        if step != ADD and not self.project:
+            step = ADD
+        if step in (CLEANUP, TRACKS, EXPORT) and self._multi() and not matrix_job.output_path(self.project):
+            QMessageBox.information(self, "Line up", "Line the recordings up first: Line up builds the blend that "
+                                    "Clean up works on.")
+            step = LINEUP
+        self.step = step
+        self.pages.setCurrentIndex(step)
+        if step == LINEUP:
+            self.lineup_page.set_project(self.project, self._blend_ready())
+        elif step in (CLEANUP, TRACKS):
+            self._show_result()
+            self._refresh_tracks()
+            QTimer.singleShot(0, lambda: self._timeline().zoom_to_fit())
+        elif step == EXPORT:
+            sr = self.project["sample_rate"]
+            self.export_page.set_project(self.project, self.engine.length / sr if self.engine.length else 0.0,
+                                         self.folder)
+        elif step == ADD:
+            if self.project:
+                self.add_page.show_project(self.project)
+        self._refresh_steps()
+
+    def _refresh_steps(self):
+        p = self.project
+        n = len(p["sources"]) if p else 0
+        notes = [f"{n} recording{'s' if n != 1 else ''}" if p else "Start here",
+                 ("Lined up" if self._blend_ready() else "To do") if self._multi() else "Not needed",
+                 goal_controls.summary(p.get("goals")) or "Sliders and A/B" if p else "",
+                 f"{len(p.get('markers') or []) or 1} track{'s' if len(p.get('markers') or []) > 1 else ''}" if p else "",
+                 "Tags and files"]
+        skipped = set() if self._multi() else {LINEUP}
+        self.steps.set_state(self.step, [str(x)[:40] for x in notes], skipped)
+        self.back.setVisible(self.step != ADD)
+        if self.step == ADD and not self.project:
+            self.next.setText("Import and continue")
+        elif self.step == EXPORT:
+            self.next.setText(self.export_page.label)
+        elif self.step == LINEUP and not self._blend_ready():
+            self.next.setText("Line up and build the blend")
         else:
-            path, _ = QFileDialog.getOpenFileName(self, "Import single file")
-            if not path:
-                return
-            paths, mode = [Path(path)], "join"
-        folder = project_store.project_dir(v["name"])
+            self.next.setText(f"Next: {STEPS[self._next_step()]}")
+
+    # ------------------------------------------------------------------ project lifecycle
+    def new_project(self):
+        self.stop()
+        self.project, self.folder, self.repair_result = None, None, None
+        self.project_label.setText("No project open")
+        self.add_page.new_project()
+        self._go(ADD)
+
+    def _start_project(self, name, recordings):
+        folder = project_store.project_dir(name)
         if project_store.exists(folder):
             QMessageBox.information(self, constants.APP_NAME, "A project with that name exists, opening it instead.")
             self._open(folder)
             return
-        project = project_store.new_project(v["name"])
-        if v["preset"] in presets.BUILT_IN:
-            presets.apply(project, 1, presets.BUILT_IN[v["preset"]])
-            project["sources"][0]["preset"] = v["preset"]
+        project = project_store.new_project(name)
+        project["sources"][0]["type"] = recordings[0]["type"]
+        for rec in recordings[1:]:
+            source_slots.add_slot(project, rec["type"])
+        if len(recordings) > 1:
+            project["matrix"] = True
+        if recordings[0].get("preset") in presets.BUILT_IN:
+            presets.apply_built_in(project, 1, recordings[0]["preset"])
+            project["sources"][0]["preset"] = recordings[0]["preset"]
         project_store.save(folder, project)
         self.folder, self.project = folder, project
-        self._run("import", lambda ctx: import_job.run(ctx, folder, project, 1, paths, mode), "Importing")
+
+        def work(ctx):
+            n = len(recordings)
+            for i, rec in enumerate(recordings, start=1):
+                sub = job_runner.JobContext(on_progress=lambda f, i=i: ctx.progress((i - 1 + f) / n),
+                                            on_status=ctx.status)
+                sub._cancel = ctx._cancel
+                import_job.run(sub, folder, project, i, rec["paths"], rec["mode"] if i == 1 else "join")
+        self.run_job("import", work, "Importing")
 
     def _done_import(self, _):
         self._after_open()
+        self._go(LINEUP if self._multi() else CLEANUP)
 
-    def add_files(self):
-        """More files for a source already in the project: CD 2 of a set, a second tape."""
+    def add_files(self, source_id=None):
+        """More files for a recording already in the project: CD 2 of a set, a second tape."""
         if not self.project:
             QMessageBox.information(self, constants.APP_NAME, "Open or create a project first.")
             return
@@ -367,20 +422,43 @@ class MainWindow(QMainWindow):
             return
         nxt = {s["id"]: import_job.next_disc(s) for s in self.project["sources"]}
         d = AddFilesDialog(paths, self.project, nxt, self)
+        if source_id:
+            i = d.source.findData(source_id) if hasattr(d, "source") else -1
+            if i >= 0:
+                d.source.setCurrentIndex(i)
         if not d.exec():
             return
         v = d.values()
         self.stop()
         self.undo.record(self.project)
         folder, project = self.folder, self.project
-        self._run("add_files", lambda ctx: import_job.append(ctx, folder, project, v["source_id"], v["paths"],
-                                                              v["mode"], v["disc"]),
-                  f"Adding disc {v['disc']}")
+        self.run_job("add_files", lambda ctx: import_job.append(ctx, folder, project, v["source_id"], v["paths"],
+                                                                 v["mode"], v["disc"]), f"Adding disc {v['disc']}")
 
     def _done_add_files(self, _):
-        self.status_label.setText("Files added after the existing audio. Rendering.")
+        self.status_label.setText("Files added after the existing audio.")
         self.repair_result = None
         self._after_open()
+        self._go(self.step)
+
+    def add_recording(self):
+        """Another recording of the same show into an open project: it becomes a blend."""
+        paths, _ = QFileDialog.getOpenFileNames(self, "Choose the files of the other recording")
+        if not paths:
+            return
+        files = media_in(paths)
+        kinds = ["Audience recording", "Soundboard", "Video", "Other"]
+        kind, ok = QInputDialog.getItem(self, "Add another recording", "What is it?", kinds, 0, False)
+        if not ok:
+            return
+        self.undo.record(self.project)
+        src = source_slots.add_slot(self.project, {"Audience recording": "AUD", "Soundboard": "SBD",
+                                                   "Video": "Video", "Other": "Other"}[kind])
+        self.project["matrix"] = True
+        project_store.save(self.folder, self.project)
+        folder, project, sid = self.folder, self.project, src["id"]
+        self.run_job("add_files", lambda ctx: import_job.run(ctx, folder, project, sid, files, "join"),
+                     f"Importing Recording {sid}")
 
     def open_project(self):
         path = QFileDialog.getExistingDirectory(self, "Open project", str(constants.PROJECTS_ROOT))
@@ -405,9 +483,10 @@ class MainWindow(QMainWindow):
         missing = [s["id"] for s in self.project["sources"]
                    if s["files"] and not import_job.working_path(cache, s["id"]).exists()]
         if missing:
-            self._run("rebuild", lambda ctx: self._rebuild_working(ctx, missing), "Rebuilding working files")
+            self.run_job("rebuild", lambda ctx: self._rebuild_working(ctx, missing), "Rebuilding working files")
             return
         self._after_open()
+        self._go(CLEANUP if not self._multi() or matrix_job.output_path(self.project) else LINEUP)
 
     def _rebuild_working(self, ctx, ids):
         for sid in ids:
@@ -418,35 +497,32 @@ class MainWindow(QMainWindow):
 
     def _done_rebuild(self, _):
         self._after_open()
+        self._go(CLEANUP if not self._multi() or matrix_job.output_path(self.project) else LINEUP)
 
     def _after_open(self):
         app_settings.add_recent(self.settings, self.folder)
         app_settings.save(self.settings)
         self.setWindowTitle(f"{self.project['name']} - {constants.APP_NAME}")
-        self.project_label.setText(self.project["name"] + ("  (matrix)" if self.project.get("matrix") else ""))
+        self.project_label.setText(self.project["name"])
         self.undo = UndoHistory()
-        self.pyramids, self.lane_audio, self.mix = {}, {}, None
-        self.timeline.lanes = []
-        self.cleanup.chain_list.set_sources(self.project["sources"], self.project.get("matrix"))
+        self.pyramids = {}
         self.current_source = 1
-        nxt = source_slots.next_to_align(self.project) if self.project.get("matrix") else None
-        others = self.project["sources"][1:]
-        self.track2 = nxt["id"] if nxt else (others[0]["id"] if others else None)
+        cp = self.cleanup_page
+        cp.chain.chain_list.set_sources(self.project["sources"], self.project.get("matrix"))
         self._refresh_chain_list()
         self._rebuild_chain()
-        self._sync_eq_handles(self._eq_values())
+        self._refresh_cleanup_controls()
         self._refresh_tracks()
         self._render_repair()
-        matrix = bool(self.project.get("matrix"))
-        self._set_mode("lineup" if matrix and not matrix_job.output_path(self.project) else "cleanup")
 
     def _refresh_chain_list(self, statuses=None):
         if not self.project:
             return
         src = project_store.source(self.project, self.current_source)
-        self.cleanup.chain_list.rebuild(src.get("repair"), self.project.get("live"), statuses or {}, self.ai_build)
+        self.cleanup_page.chain.chain_list.rebuild(src.get("repair"), self.project.get("live"), statuses or {},
+                                                    self.ai_build)
 
-    # repair render and what is heard
+    # ------------------------------------------------------------------ what is heard
     def _schedule_repair(self):
         if self.job is not None and self.job[0] == "repair":
             self.job[1].cancel()
@@ -462,15 +538,15 @@ class MainWindow(QMainWindow):
             return
         project = copy.deepcopy(self.project)
         folder, settings = self.folder, self.settings
-        first = self.engine.pos if self.engine.length and self.mode != "lineup" else None
+        first = self.engine.pos if self.engine.length else None
         sid = self.current_source if project.get("matrix") else 1
         self._preview()
-        self._run("repair", lambda ctx: (sid, repair_job.run(ctx, folder, project, sid, settings, first)),
-                  "Rendering repair stages")
+        self.run_job("repair", lambda ctx: (sid, repair_job.run(ctx, folder, project, sid, settings, first)),
+                     "Rendering")
 
     def _preview(self):
         """Loop region (or 30 s at the playhead) through the repair stages in memory, heard right away."""
-        if not self.project or not self.engine.length or self.project.get("matrix") or self.mode == "lineup":
+        if not self.project or not self.engine.length or self.project.get("matrix"):
             return
         sr = self.project["sample_rate"]
         start = self.engine.loop[0] / sr if self.engine.loop else self.engine.pos / sr
@@ -486,30 +562,31 @@ class MainWindow(QMainWindow):
         job_runner.start(work, job_runner.JobContext())
 
     def _done_repair(self, result):
-        sid, res = result
+        _sid, res = result
         self.repair_result = res
-        statuses = {k: "cached" for k in res["stages"]}
-        self._refresh_chain_list(statuses)
-        self.status_label.setText("Repair render done.")
-        if self.mode != "lineup":
-            self._show_result_lane()
+        self._refresh_chain_list({k: "cached" for k in res["stages"]})
+        self.status_label.setText("Ready.")
+        if self.step in (CLEANUP, TRACKS):
+            self._show_result()
+        self._measure_bands_if_needed()
 
     def _result_path(self):
         if self.project.get("matrix"):
             out = matrix_job.output_path(self.project)
             if out:
                 return out
-        if self.repair_result:
-            return self.repair_result["output"]
-        return None
+            return None
+        return self.repair_result["output"] if self.repair_result else None
 
-    def _show_result_lane(self):
-        """Clean up and Tracks: one lane with what is heard."""
+    def _show_result(self):
+        if not self.project:
+            return
         path = self._result_path()
         self.engine.set_chain(self.chain)
         if not path:
-            self.timeline.set_lanes([{"name": "Result", "info": ["Rendering..."], "pyramid": None,
-                                      "sr": self.project["sample_rate"], "runs": None}], 1.0)
+            for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+                listen.timeline.set_lanes([{"name": "Result", "info": ["Rendering..."], "pyramid": None,
+                                            "sr": self.project["sample_rate"], "runs": None}], 1.0)
             return
         self._load_audio(path)
 
@@ -521,420 +598,259 @@ class MainWindow(QMainWindow):
         self.result_path = str(path)
         self.engine.set_sources(processed, original, sr)
         self.engine.set_chain(self.chain)
-        self.engine.seek(pos)
-        if self.delta and self.delta[1] == "repair":
-            self._apply_delta()
-        label = "Matrix" if self.project.get("matrix") and str(path) == str(matrix_job.output_path(self.project)) \
-            else "Result"
-        lane = {"name": label, "info": ["What you hear", f"{processed.shape[0] / sr / 60:.1f} min"],
+        self.engine.seek(min(pos, max(processed.shape[0] - 1, 0)))
+        self._apply_delta()
+        lane = {"name": "Blend" if self.project.get("matrix") else "Result",
+                "info": ["What you hear", f"{processed.shape[0] / sr / 60:.1f} min"],
                 "pyramid": self.pyramids.get(str(path)), "sr": sr, "runs": None, "active": True}
-        self.timeline.set_lanes([lane], processed.shape[0] / sr)
+        for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+            listen.timeline.set_lanes([dict(lane)], processed.shape[0] / sr)
         self._refresh_overlays()
         if lane["pyramid"] is None:
-            self._build_pyramid(path, processed)
+            cache = self.pyramid_cache(path)
 
-    def _build_pyramid(self, path, audio):
-        cache = self._pyramid_cache(path)
-
-        def work(_ctx):
-            pyr = waveform_pyramid.Pyramid.build(audio, cache)
-            self.bridge.pyramid.emit(str(path), pyr)
-        job_runner.start(work, job_runner.JobContext())
-
-    def _pyramid_cache(self, path):
-        p = Path(path)
-        st = p.stat()
-        return project_store.cache_dir(self.folder) / "peaks" / f"{p.stem}_{st.st_size}_{int(st.st_mtime)}.npz"
+            def work(_ctx):
+                self.bridge.pyramid.emit(str(path), waveform_pyramid.Pyramid.build(processed, cache))
+            job_runner.start(work, job_runner.JobContext())
 
     def _pyramid_ready(self, path, pyr):
         self.pyramids[path] = pyr
-        if self.mode != "lineup" and path == self.result_path and self.timeline.lanes:
-            self.timeline.update_lane(0, pyramid=pyr)
+        if path == self.result_path:
+            for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+                if listen.timeline.lanes:
+                    listen.timeline.update_lane(0, pyramid=pyr)
 
     def _rebuild_chain(self):
         if not self.project or not self.project.get("sample_rate"):
             return
         ctx = {"reference_fir": self.reference_firs.get("live")}
         self.chain = live_chain.build(self.project.get("live"), self.project["sample_rate"], ctx)
-        if self.mode != "lineup":
-            self.engine.set_chain(self.chain)
+        self.engine.set_chain(self.chain)
         if self.chain.errors:
-            self.status_label.setText("Some live stages are off: " + "; ".join(f"{k}: {v}" for k, v in self.chain.errors.items()))
+            self.status_label.setText("Some stages are off: " + "; ".join(f"{k}: {v}" for k, v in self.chain.errors.items()))
 
-    # Line up
-    def _show_mix_panel(self):
-        lay = self.mix_holder.layout()
-        while lay.count():
-            w = lay.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        panel = MixPanel(self.project, self.dark)
-        panel.request.connect(self._matrix_request)
-        lay.addWidget(panel)
-
-    def _load_lanes(self):
-        """Repair-render track 1 and track 2 if needed, and build their waveforms, then show them."""
-        if self.track2 is None:
+    # ------------------------------------------------------------------ Line up
+    def auto_lineup(self):
+        """Place and line up every recording against Recording 1, lock them, then build the blend."""
+        if not self._multi():
             return
-        ids = [1, self.track2]
-        if all(sid in self.lane_audio and self.lane_audio[sid][0] in self.pyramids for sid in ids):
-            self._show_lanes()
-            return
-        folder, project, settings = self.folder, copy.deepcopy(self.project), self.settings
+        folder, project, settings = self.folder, self.project, self.settings
 
         def work(ctx):
-            out = {}
-            for k, sid in enumerate(ids):
-                ctx.status(f"Preparing Source {sid} for lining up")
-                audio, path = matrix_job.source_audio(ctx, folder, project, sid, settings,
-                                                      sub=lambda f, k=k: ctx.progress((k + f * 0.7) / len(ids)))
-                pyr = waveform_pyramid.Pyramid.build(audio, self._pyramid_cache(path))
-                out[sid] = (str(path), audio, pyr)
-            return out
-        self._run("lanes", work, "Preparing the lanes")
+            todo = project["sources"][1:]
+            for k, src in enumerate(todo):
+                sub = job_runner.JobContext(on_progress=lambda f, k=k: ctx.progress((k + f) / (len(todo) + 1)),
+                                            on_status=ctx.status)
+                sub._cancel = ctx._cancel
+                ctx.status(f"Placing Recording {src['id']}")
+                matrix_job.place(sub, folder, project, src["id"], settings)
+                lineup_job.auto_drift(sub, folder, project, src["id"], settings)
+                matrix_job.confirm(folder, project, src["id"])
+            ctx.status("Building the blend")
+            sub = job_runner.JobContext(on_progress=lambda f: ctx.progress((len(todo) + f) / (len(todo) + 1)),
+                                        on_status=ctx.status)
+            sub._cancel = ctx._cancel
+            project["matrix_settings"].pop("stale", None)
+            return matrix_job.build(sub, folder, project, settings)["output"]
+        self.run_job("blend", work, "Lining up across the whole show")
 
-    def _done_lanes(self, out):
-        for sid, (path, audio, pyr) in out.items():
-            self.lane_audio[sid] = (path, audio)
-            self.pyramids[path] = pyr
-        if self.mode == "lineup":
-            self._show_lanes()
+    def build_blend(self):
+        folder, project, settings = self.folder, self.project, self.settings
 
-    def _lane_runs(self, sid):
-        return lineup_job.runs_for(self.project, sid)
+        def work(ctx):
+            project["matrix_settings"].pop("stale", None)
+            return matrix_job.build(ctx, folder, project, settings)["output"]
+        self.run_job("blend", work, "Building the blend")
 
-    def _show_lanes(self):
-        sr = self.project["sample_rate"]
-        s1 = project_store.source(self.project, 1)
-        s2 = project_store.source(self.project, self.track2)
-        p1, a1 = self.lane_audio[1]
-        p2, a2 = self.lane_audio[self.track2]
-        r1, r2 = self._lane_runs(1), self._lane_runs(self.track2)
-        total = max(run_map.end_time(r1, a1.shape[0] / sr), run_map.end_time(r2, a2.shape[0] / sr), 1.0)
-        self.timeline.set_lanes([self._lane(1, s1, p1, r1, 0), self._lane(self.track2, s2, p2, r2, 1)], total)
-        self.mix = lane_mix.LaneMix(sr, int(total * sr))
-        self.mix.add(a1, r1)
-        self.mix.add(a2, r2)
-        self._solo_changed(self.solo)
-        pos = self.engine.pos
-        self.engine.set_sources(self.mix, None, sr)
-        self.engine.set_chain(None)
-        self.engine.seek(min(pos, int(total * sr) - 1))
-        self.lineup.set_sources(self.project["sources"], self.track2)
-        self._refresh_lineup()
-
-    def _lane(self, sid, src, path, runs, index):
-        sr = self.project["sample_rate"]
-        state = src.get("lineup") or sync_pins.new_state()
-        if index == 0:
-            # lane 1 draws through Source 1's own time; its pins and ends are kept in timeline time
-            def src_t(v):
-                return float(run_map.to_source(runs, np.array([v]))[0]) if runs else v
-            pins = [(src_t(p["t1"]), i + 1, p["t2"] is not None) for i, p in
-                    enumerate((project_store.source(self.project, self.track2).get("lineup") or {}).get("pairs", []))
-                    if p["t1"] is not None]
-            info = ["Track 1, the timeline", f"Source 1 ({src['type']})"]
-            cursor = None if self.cursors[0] is None else src_t(self.cursors[0])
-            ends = [src_t(t) for t in src.get("track_ends", [])]
-        else:
-            pins = [(p["t2"], i + 1, p["t1"] is not None) for i, p in enumerate(state["pairs"]) if p["t2"] is not None]
-            info = [f"Source {sid} ({src['type']})"] + self._lane_info(src, runs)
-            cursor = self.cursors[1]
-            ends = list(src.get("track_ends", []))
-        trim = src.get("trim") or {}
-        return {"name": f"{'1' if index == 0 else '2'}. {src['type']}", "info": info,
-                "pyramid": self.pyramids.get(path), "sr": sr, "runs": runs, "cursor": cursor, "pins": pins,
-                "ends": ends, "trim": (trim.get("start"), trim.get("end")) if trim and index == 1 else None,
-                "active": self.active_lane == index}
-
-    def _lane_info(self, src, runs):
-        if not runs:
-            return ["Not lined up", "Shown from 0:00"]
-        r = runs[0]
-        speed = (r["knots_v"][-1] - r["knots_v"][0]) / max(r["knots_t"][-1] - r["knots_t"][0], 1e-9)
-        state = "Locked" if src.get("confirmed") else "Lined up, not locked"
-        return [f"Starts at {clock(r['knots_v'][0], ms=True)}", f"Speed {(speed - 1) * 100:+.4f}%", state]
-
-    def _refresh_lineup(self):
-        """After any pin, end mark or trim: recompute, redraw both lanes, update the mix and panel."""
-        if self.track2 is None or 1 not in self.lane_audio or self.track2 not in self.lane_audio:
-            return
-        res = lineup_job.solve(self.project, self.track2) if sync_pins.complete_pairs(
-            lineup_job.state(project_store.source(self.project, self.track2))) else \
-            {"pairs": 0, "segments": [], "problems": [], "runs": []}
-        open_ = sync_pins.open_pair(lineup_job.state(project_store.source(self.project, self.track2)))
-        if open_ is not None and not res["problems"]:
-            res["problems"] = [f"Pin {open_[0] + 1} still needs its track {open_[1]} side"]
-        self.lineup_result = res
+    def _done_blend(self, out):
         project_store.save(self.folder, self.project)
-        s1 = project_store.source(self.project, 1)
-        s2 = project_store.source(self.project, self.track2)
-        r1, r2 = self._lane_runs(1), self._lane_runs(self.track2)
-        p1, p2 = self.lane_audio[1][0], self.lane_audio[self.track2][0]
-        self.timeline.lanes = [self._lane(1, s1, p1, r1, 0), self._lane(self.track2, s2, p2, r2, 1)]
-        if self.mix is not None:
-            sr = self.project["sample_rate"]
-            self.mix.set_runs(0, r1)
-            self.mix.set_runs(1, r2)
-            total = max(run_map.end_time(r1, self.lane_audio[1][1].shape[0] / sr),
-                        run_map.end_time(r2, self.lane_audio[self.track2][1].shape[0] / sr), 1.0)
-            if int(total * sr) > self.mix.shape[0]:
-                self.mix.shape = (int(total * sr), 2)
-                self.timeline.total = total
-            self.engine.seek(self.engine.pos)          # drop audio queued under the old lineup
-        self.lineup.set_sources(self.project["sources"], self.track2)
-        self.lineup.show_result(s2, res, lambda t: clock(t, ms=True))
-        self._refresh_overlays()
+        self.status_label.setText("Lined up and blended. Clean up works on the blend.")
+        self.lineup_page.set_project(self.project, True)
+        self._refresh_steps()
+        if self.step == LINEUP:
+            self._go(CLEANUP)
 
-    def _refresh_overlays(self):
-        self.timeline.markers = self.project.get("markers", [])
-        self.timeline.guidelines = lineup_job.guidelines(self.project) if self.project.get("matrix") else []
-        self.timeline.update()
+    def _stale(self):
+        self.project.setdefault("matrix_settings", {})["stale"] = True
+        project_store.save(self.folder, self.project)
+        self.lineup_page.blend_state.setText("The blend needs building (Next builds it too).")
+        self._refresh_steps()
 
-    def _lane_clicked(self, lane, t, t_src):
+    def _steady_changed(self, sid):
         if not self.project:
-            return
-        if self.mode != "lineup":
-            self._seek(t)
-            return
-        self.active_lane = lane
-        sid = 1 if lane == 0 else self.track2
-        runs = self._lane_runs(sid)
-        if not np.isfinite(t_src):
-            self.status_label.setText("That spot is outside this source.")
-            return
-        if lane == 0:
-            v = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
-            self.cursors[0] = v
-            self._seek(v)
-        else:
-            self.cursors[1] = t_src
-            v = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
-            if np.isfinite(v):
-                self._seek(v)
-        self._refresh_lineup()
-
-    def _pin_key(self, lane):
-        if self.mode == "lineup":
-            self._lineup_request("pin", {"lane": lane})
-
-    def _song_end_key(self, lane):
-        if not self.project:
-            return
-        if self.mode == "lineup":
-            self._lineup_request("end", {"lane": lane})
-        elif lane == 1:
-            self.undo.record(self.project)
-            lineup_job.add_song_end(self.project, 1, self.engine.pos / self.project["sample_rate"])
-            self._markers_changed()
-
-    def _nudge(self, amount):
-        if self.mode == "lineup":
-            self._lineup_request("nudge", {"amount": amount})
-
-    def _lineup_request(self, action, args):
-        if not self.project or self.track2 is None:
-            return
-        src2 = project_store.source(self.project, self.track2)
-        state = lineup_job.state(src2)
-        sr = self.project["sample_rate"]
-        if action == "pick":
-            if args.get("source_id") and args["source_id"] != self.track2:
-                self.track2 = args["source_id"]
-                self.cursors[1] = None
-                self._load_lanes()
-            return
-        if action == "match":
-            self.match_on = args["on"]
-            return
-        if action in ("pin", "end"):
-            lane = args["lane"]
-            t = self.cursors[lane - 1]
-            if t is None:
-                self.status_label.setText(f"Click lane {lane} first, on the hit you want.")
-                return
-            self.undo.record(self.project)
-            if action == "pin":
-                i = sync_pins.add_pin(state, lane, t)
-                pair = state["pairs"][i]
-                if self.match_on and pair["t1"] is not None and pair["t2"] is not None:
-                    self._match_pin(state, i)
-            else:
-                lineup_job.add_song_end(self.project, 1 if lane == 1 else self.track2, t)
-                self._refresh_tracks()
-            self._refresh_lineup()
-        elif action == "nudge":
-            lane = self.active_lane
-            if self.cursors[lane] is None:
-                return
-            step = args["amount"] / 1000 if isinstance(args["amount"], float) else \
-                (1 if args["amount"] == "+s" else -1) / sr
-            self.cursors[lane] = max(0.0, self.cursors[lane] + step)
-            self._refresh_lineup()
-            self.timeline.center_on(self.cursors[0] if lane == 0 else
-                                    float(run_map.to_timeline(self._lane_runs(self.track2),
-                                                              np.array([self.cursors[1]]))[0]))
-        elif action in ("goto_pin", "move_pin", "delete_pin"):
-            i = args["index"]
-            if i >= len(state["pairs"]):
-                return
-            pair = state["pairs"][i]
-            if action == "goto_pin":
-                self.cursors = {0: pair["t1"], 1: pair["t2"]}
-                if pair["t1"] is not None:
-                    self._seek(pair["t1"])
-                    self.timeline.center_on(pair["t1"])
-            else:
-                self.undo.record(self.project)
-                if action == "move_pin":
-                    for lane in (1, 2):
-                        if self.cursors[lane - 1] is not None:
-                            sync_pins.move_pin(state, i, lane, self.cursors[lane - 1])
-                else:
-                    del state["pairs"][i]
-            self._refresh_lineup()
-        elif action == "trim":
-            self.undo.record(self.project)
-            which = args["which"]
-            if which == "clear":
-                lineup_job.set_trim(self.project, self.track2, start="clear", end="clear")
-            elif self.cursors[1] is None:
-                self.status_label.setText("Click lane 2 where the show starts or ends first.")
-                return
-            else:
-                lineup_job.set_trim(self.project, self.track2, **{which: self.cursors[1]})
-            self._refresh_lineup()
-        elif action == "auto_place":
-            folder, project, settings, sid = self.folder, self.project, self.settings, self.track2
-            self._run("matrix_place", lambda ctx: matrix_job.place(ctx, folder, project, sid, settings),
-                      f"Placing Source {sid} automatically")
-        elif action == "auto_drift":
-            if not src2.get("runs"):
-                QMessageBox.information(self, "Line up", "Add a sync pin pair (or use Auto place) first.")
-                return
-            folder, project, settings, sid = self.folder, self.project, self.settings, self.track2
-            self._run("matrix_track", lambda ctx: lineup_job.auto_drift(ctx, folder, project, sid, settings),
-                      f"Following drift for Source {sid}")
-        elif action == "lock":
-            if not src2.get("runs"):
-                QMessageBox.information(self, "Line up", "Line this source up first.")
-                return
-            lineup_job.lock(self.folder, self.project, self.track2)
-            self.lineup.set_sources(self.project["sources"], self.track2)
-            self._refresh_lineup()
-            nxt = source_slots.next_to_align(self.project)
-            self.status_label.setText(f"Source {self.track2} locked." +
-                                      (f" Next: Source {nxt['id']}." if nxt else " Every source is locked: build it in Mix."))
-        elif action == "reopen":
-            source_slots.reopen(self.project, self.track2)
-            project_store.save(self.folder, self.project)
-            self.lineup.set_sources(self.project["sources"], self.track2)
-            self._refresh_lineup()
-
-    def _match_pin(self, state, i):
-        """Move track 2's side of pair i to where the music best matches track 1's side."""
-        sr = self.project["sample_rate"]
-        pair = state["pairs"][i]
-        others = [(p["t1"], p["t2"]) for k, p in enumerate(state["pairs"])
-                  if k != i and p["t1"] is not None and p["t2"] is not None]
-        speed = None
-        if others:
-            # the speed near this pin from the lineup without it
-            near = min(others, key=lambda p: abs(p[1] - pair["t2"]))
-            far = [p for p in others if p is not near]
-            ref = min(far, key=lambda p: abs(p[1] - pair["t2"])) if far else None
-            if ref and abs(ref[1] - near[1]) > 1.0:
-                speed = (ref[0] - near[0]) / (ref[1] - near[1])
-            else:
-                speed = lineup_job.default_speed(project_store.source(self.project, self.track2))
-        # track 1 is drawn through Source 1's own time; the match reads Source 1's audio
-        r1 = self._lane_runs(1)
-        t1_src = float(run_map.to_source(r1, np.array([pair["t1"]]))[0]) if r1 else pair["t1"]
-        self.app.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            t2, sp, n = pin_match.refine(self.lane_audio[1][1], t1_src, self.lane_audio[self.track2][1],
-                                         pair["t2"], sr, speed)
-        finally:
-            self.app.restoreOverrideCursor()
-        if n < constants.PIN_MATCH_MIN_WINDOWS:
-            self.status_label.setText(f"Pin {i + 1}: the music around here did not match clearly, so the pin "
-                                      "stays where you clicked. Listen and nudge if needed, or pin a louder spot.")
-            return
-        moved = (t2 - pair["t2"]) * 1000
-        pair["t2"] = t2
-        self.cursors[1] = t2
-        if speed is None and sp:
-            state["speed_hint"] = sp
-        extra = f" Speed from this pin: {(sp - 1) * 100:+.2f}%." if speed is None and sp else ""
-        self.status_label.setText(f"Pin {i + 1}: track 2 side moved {moved:+.1f} ms to match track 1 "
-                                  f"({n} one-second windows agree).{extra}")
-
-    def _pin_moved(self, lane, index, t_src):
-        if self.mode != "lineup" or self.track2 is None:
-            return
-        state = lineup_job.state(project_store.source(self.project, self.track2))
-        pins_on_lane = [i for i, p in enumerate(state["pairs"]) if p[f"t{lane + 1}"] is not None]
-        if index >= len(pins_on_lane):
             return
         self.undo.record(self.project)
-        if lane == 0:
-            runs = self._lane_runs(1)
-            t_src = float(run_map.to_timeline(runs, np.array([t_src]))[0]) if runs else t_src
-        sync_pins.move_pin(state, pins_on_lane[index], lane + 1, t_src)
-        self._refresh_lineup()
+        ms = self.project["matrix_settings"]
+        ms["steady_override"] = sid is not None
+        ms["steady_source"] = sid
+        self._stale()
 
-    def _solo_changed(self, which):
-        self.solo = which
-        if self.mix is not None:
-            self.mix.set_gains({"1": (1.0, 0.0), "2": (0.0, 1.0), "both": (0.5, 0.5)}[which])
-            self.engine.seek(self.engine.pos)
-
-    def _matrix_request(self, action, args):
-        folder, settings, project = self.folder, self.settings, self.project
-        sid = args.get("source_id")
-        if action == "gaps":
-            self._run("matrix_gaps", lambda ctx: matrix_job.measure_master_gaps(ctx, folder, project, settings),
-                      "Measuring gaps between Source 1 files")
-        elif action == "modes":
-            project["matrix_settings"]["blend_modes"] = args["modes"]
-        elif action == "layer":
-            project_store.source(project, sid)["layer"] = args["layer"]
-        elif action == "crossover":
-            project["matrix_settings"]["crossover"] = {"points_hz": args["points_hz"], "band_sources": args["band_sources"]}
-        elif action == "gap_range":
-            if self.timeline.selection:
-                project["matrix_settings"].setdefault("gap_ranges", []).append(list(self.timeline.selection))
-            else:
-                QMessageBox.information(self, "Mix", "Shift+drag on the timeline over the stretch first.")
-        elif action == "steady":
-            ms = project["matrix_settings"]
-            ms["steady_override"] = args["source_id"] is not None
-            ms["steady_source"] = args["source_id"]
-        elif action == "build":
-            self._run("matrix_build", lambda ctx: matrix_job.build(ctx, folder, project, settings)["output"],
-                      "Building the matrix")
+    def _layer_changed(self, key, value, final):
+        if not self.project:
             return
-        project_store.save(folder, project)
+        self._begin_edit(("layer", key))
+        for s in self.project["sources"][1:]:
+            s.setdefault("layer", {})[key] = float(value)
+        if final:
+            self._end_edit()
+            self._stale()
 
-    def _done_matrix_place(self, _):
-        if self.mode == "lineup":
-            self._show_lanes()
-        self.status_label.setText("Placed automatically. Check it by ear, then pin where it is off.")
+    def fix_by_hand(self, source_id):
+        d = ManualLineupDialog(self, source_id)
+        d.exec()
+        self._stale()
+        self.lineup_page.set_project(self.project, self._blend_ready())
+        if self.result_path:
+            self._show_result()
 
-    def _done_matrix_track(self, drift):
-        if self.mode == "lineup":
-            self._show_lanes()
-        self.status_label.setText(f"Drift followed: {drift.get('confident_pct')}% of windows locked on.")
+    def _play_at(self, t):
+        if not matrix_job.output_path(self.project):
+            QMessageBox.information(self, "Line up", "Build the blend first, then Play here plays it.")
+            return
+        self._show_result()
+        self.play_span(t, 12.0)
 
-    def _done_matrix_gaps(self, _):
-        self._show_mix_panel()
+    # ------------------------------------------------------------------ Clean up: goal sliders and EQ
+    def _begin_edit(self, what):
+        """First change of a drag records one undo step; the rest of the drag joins it."""
+        if self._editing != what:
+            self.undo.record(self.project)
+            self._editing = what
 
-    def _done_matrix_build(self, out):
-        self.status_label.setText("Matrix built. Clean up and Tracks now play it.")
-        self._set_mode("cleanup")
-        self._load_audio(out)
+    def _end_edit(self):
+        self._editing = None
+        project_store.save(self.folder, self.project)
 
-    # Clean up: stages
+    def _goal_changed(self, key, value, final):
+        if not self.project:
+            return
+        self._begin_edit(("goal", key))
+        goals = self.project.setdefault("goals", {})
+        goals[key] = float(value)
+        repair_changed = False
+        for (tier, stage), changes in goal_controls.stage_changes(key, value, goals).items():
+            if tier == "live":
+                self.project.setdefault("live", {}).setdefault(stage, {}).update(changes)
+                self.engine.update_stage(self.project["live"], stage, self.project["sample_rate"],
+                                         {"reference_fir": self.reference_firs.get("live")})
+            else:
+                src = project_store.source(self.project, self.current_source)
+                src.setdefault("repair", {}).setdefault(stage, {}).update(changes)
+                repair_changed = True
+        if final:
+            self._end_edit()
+            if repair_changed:
+                self._schedule_repair()
+            self._measure_bands_if_needed()
+            self._refresh_cleanup_controls()
+            self._refresh_steps()
+
+    def _refresh_cleanup_controls(self):
+        if not self.project:
+            return
+        live = self.project.get("live") or {}
+        repair = project_store.source(self.project, self.current_source).get("repair") or {}
+        goals = self.project.get("goals") or {}
+        custom = {k for k, v in goals.items() if goal_controls.is_custom(k, v, live, repair)}
+        self.cleanup_page.goals.set_values(goals, custom)
+        self.cleanup_page.listen.note.setText("Changed: " + (goal_controls.summary(goals) or
+                                                             "nothing yet, so Cleaned sounds exactly like Original."))
+        self.cleanup_page.eq.graphic.set_values(stage_registry.values(live, stage_graphic_eq))
+        self._sync_eq_handles(self._eq_values())
+        self.curve_timer.start(10)
+
+    def _graphic_changed(self, key, value, final):
+        if not self.project:
+            return
+        self._begin_edit(("graphic", key))
+        store = self.project.setdefault("live", {}).setdefault("graphic_eq", {})
+        store[key] = round(float(value), 2)
+        store["enabled"] = any(abs(store.get(f"g_{stage_graphic_eq.key(h)}", 0.0)) >= 0.05
+                               for h in stage_graphic_eq.BANDS)
+        self.engine.update_stage(self.project["live"], "graphic_eq", self.project["sample_rate"], {})
+        self.curve_timer.start(120)
+        if final:
+            self._end_edit()
+
+    def _update_graphic_curve(self):
+        if not self.project:
+            return
+        values = stage_registry.values(self.project.get("live"), stage_graphic_eq)
+        curve = self.graphic_measurer.curve(values, FREQS, self.project["sample_rate"])
+        self.cleanup_page.eq.graphic.curve.set_curve(curve, "" if curve is not None else
+                                                     "LSP Plugins not found: no curve, the faders still work.")
+
+    def _eq_flat(self):
+        if not self.project:
+            return
+        self.undo.record(self.project)
+        live = self.project.setdefault("live", {})
+        if self.cleanup_page.eq.showing_graphic():
+            live["graphic_eq"] = {"enabled": False}
+            self.engine.update_stage(live, "graphic_eq", self.project["sample_rate"], {})
+        else:
+            store = live.setdefault("param_eq", {})
+            for i in range(stage_param_eq.BAND_COUNT):
+                store[f"band{i}_type"] = "Off"
+            self.engine.update_stage(live, "param_eq", self.project["sample_rate"], {})
+        project_store.save(self.folder, self.project)
+        self._refresh_cleanup_controls()
+
+    def _sync_eq_handles(self, values):
+        bands = [{"index": i, "type": values[f"band{i}_type"], "hz": float(values[f"band{i}_hz"]),
+                  "gain": float(values[f"band{i}_gain_db"]), "q": float(values[f"band{i}_q"])}
+                 for i in range(stage_param_eq.BAND_COUNT)]
+        self.cleanup_page.eq.parametric.set_bands(bands, bool(values.get("enabled")))
+        if self.current_stage == "param_eq":
+            self.cleanup_page.chain.stage.set_group_titles([_band_title(b) for b in bands])
+
+    def _eq_values(self):
+        return stage_registry.values(self.project.get("live") if self.project else {}, stage_param_eq)
+
+    def _eq_set(self, i, fields, record=True):
+        """Change one band's fields ({"type", "hz", "gain", "q"}), and show it."""
+        if not self.project:
+            return
+        keys = {"type": f"band{i}_type", "hz": f"band{i}_hz", "gain": f"band{i}_gain_db", "q": f"band{i}_q"}
+        if record:
+            self.undo.record(self.project)
+        store = self.project.setdefault("live", {}).setdefault("param_eq", {})
+        for k, v in fields.items():
+            store[keys[k]] = round(v, 3) if isinstance(v, float) else v
+        store["enabled"] = True
+        self.engine.update_stage(self.project["live"], "param_eq", self.project["sample_rate"], {})
+        project_store.save(self.folder, self.project)
+        self.cleanup_page.eq.parametric.graph.selected = i
+        self._sync_eq_handles(self._eq_values())
+
+    def _eq_band_changed(self, i, fields, final):
+        first = self._editing != ("eq", i, tuple(fields))
+        self._editing = None if final else ("eq", i, tuple(fields))
+        self._eq_set(i, fields, record=first)
+
+    def _eq_dragged(self, idx, hz, gain):
+        first = self._editing != ("eqdrag", idx)
+        self._editing = ("eqdrag", idx)
+        fields = {"hz": round(hz, 1)}
+        if self._eq_values()[f"band{idx}_type"] not in ("Hi-pass", "Lo-pass", "Notch"):
+            fields["gain"] = round(gain, 1)
+        self._eq_set(idx, fields, record=first)
+
+    def _eq_q(self, idx, q):
+        now = time.monotonic()
+        first = now - self._eq_wheel_at > 1.0
+        self._eq_wheel_at = now
+        self._eq_set(idx, {"q": q}, record=first)
+
+    def _eq_added(self, hz, gain):
+        values = self._eq_values()
+        free = next((i for i in range(stage_param_eq.BAND_COUNT) if values[f"band{i}_type"] == "Off"), None)
+        if free is None:
+            self.status_label.setText("All 16 EQ bands are in use. Right-click a point to turn one off.")
+            return
+        self._eq_set(free, {"type": "Bell", "hz": round(hz, 1), "gain": round(gain, 1), "q": 1.0})
+
+    # ------------------------------------------------------------------ Clean up: full chain
     def _source_changed(self, sid):
         self.current_source = sid
         self._refresh_chain_list()
@@ -943,25 +859,21 @@ class MainWindow(QMainWindow):
 
     def _select_stage(self, stage_id):
         self.current_stage = stage_id
-        if not self.project:
-            return
-        if stage_id == "matrix":
-            self._set_mode("lineup")
-            self.lineup_tabs.setCurrentIndex(1)
+        if not self.project or stage_id == "matrix":
+            if stage_id == "matrix":
+                self._go(LINEUP)
             return
         module = stage_registry.by_id(stage_id)
-        store = self._store_for(module)
-        values = stage_registry.values(store, module)
+        values = stage_registry.values(self._store_for(module), module)
         note = self.chain.errors.get(stage_id, "") if self.chain else ""
-        self.cleanup.stage.show_stage(module.SPEC, values, note)
-        if module.SPEC.id == "param_eq":
+        self.cleanup_page.chain.stage.show_stage(module.SPEC, values, note)
+        if stage_id == "param_eq":
             self._sync_eq_handles(values)
 
     def _store_for(self, module):
         if module.SPEC.tier == "live":
             return self.project.setdefault("live", {})
-        src = project_store.source(self.project, self.current_source)
-        return src.setdefault("repair", {})
+        return project_store.source(self.project, self.current_source).setdefault("repair", {})
 
     def _param_changed(self, stage_id, key, value):
         if not self.project:
@@ -973,102 +885,19 @@ class MainWindow(QMainWindow):
         store.setdefault(stage_id, {})[key] = value
         project_store.save(self.folder, self.project)
         if module.SPEC.tier == "live":
-            if self.chain is not None:
-                ctx = {"reference_fir": self.reference_firs.get("live")}
-                self.engine.update_stage(self.project["live"], stage_id, self.project["sample_rate"], ctx)
+            self.engine.update_stage(self.project["live"], stage_id, self.project["sample_rate"],
+                                     {"reference_fir": self.reference_firs.get("live")})
             if key == "enabled":
                 self._refresh_chain_list()
-            if (stage_id == "problem_bands" and key.endswith("_mode") and value != "Off" and self.job is None
-                    and not stage_problem_bands.measured(stage_registry.values(store, module), key[:-5])):
-                self._measure_band_levels(stage_registry.values(store, module))
-            if stage_id == "param_eq":
-                if key.startswith("band") and not self._batch:
-                    self.spectrum.selected = int(key[4:key.index("_")])
-                self._sync_eq_handles(stage_registry.values(store, module))
+            if stage_id == "problem_bands" and key.endswith("_mode"):
+                self._measure_bands_if_needed()
         else:
-            self.cleanup.chain_list.set_status(stage_id, "rendering")
+            self.cleanup_page.chain.chain_list.set_status(stage_id, "rendering")
             if key == "enabled":
                 self._refresh_chain_list()
-            if self.project.get("matrix") and stage_id == "speed":
-                self.status_label.setText("Speed changes move this source's lineup pins: re-check it in Line up.")
-            self.lane_audio.pop(self.current_source, None)
             self._schedule_repair()
-
-    # parametric EQ on the spectrum
-    def _sync_eq_handles(self, values):
-        bands = [{"index": i, "type": values[f"band{i}_type"], "hz": float(values[f"band{i}_hz"]),
-                  "gain": float(values[f"band{i}_gain_db"]), "q": float(values[f"band{i}_q"])}
-                 for i in range(stage_param_eq.BAND_COUNT)]
-        self.spectrum.set_bands(bands, bool(values.get("enabled")))
-        if self.current_stage == "param_eq":
-            self.cleanup.stage.set_group_titles([_band_title(b) for b in bands])
-
-    def _eq_values(self):
-        return stage_registry.values(self.project.get("live"), stage_param_eq)
-
-    def _eq_set(self, i, fields, record=True):
-        """Change one band's fields ({"type", "hz", "gain", "q"}) as one undo step, and show it."""
-        if not self.project:
-            return
-        keys = {"type": f"band{i}_type", "hz": f"band{i}_hz", "gain": f"band{i}_gain_db", "q": f"band{i}_q"}
-        if record:
-            self.undo.record(self.project)
-        self._batch = True
-        try:
-            for k, v in fields.items():
-                self._param_changed("param_eq", keys[k], round(v, 3) if isinstance(v, float) else v)
-        finally:
-            self._batch = False
-        self.spectrum.selected = i
-        if self.current_stage == "param_eq":
-            values = self._eq_values()
-            for k in fields:
-                self.cleanup.stage.set_value(keys[k], values[keys[k]])
-            self.cleanup.stage.open_group(i)
-        self._sync_eq_handles(self._eq_values())
-
-    def _eq_dragged(self, idx, hz, gain):
-        # one undo step per drag: the first move of a drag records it
-        first = self._eq_drag != idx
-        self._eq_drag = idx
-        fields = {"hz": round(hz, 1)}
-        if self._eq_values()[f"band{idx}_type"] not in ("Hi-pass", "Lo-pass", "Notch"):
-            fields["gain"] = round(gain, 1)
-        self._eq_set(idx, fields, record=first)
-
-    def _eq_q(self, idx, q):
-        # wheel ticks close together are one undo step
-        now = time.monotonic()
-        first = now - self._eq_wheel_at > 1.0
-        self._eq_wheel_at = now
-        self._eq_set(idx, {"q": q}, record=first)
-
-    def _eq_selected(self, idx):
-        self._eq_drag = None
-        if self.current_stage != "param_eq":
-            self._select_stage("param_eq")
-        self.spectrum.selected = idx
-        self.cleanup.stage.open_group(idx)
-        self.spectrum.update()
-
-    def _eq_group_opened(self, idx):
-        if self.current_stage == "param_eq":
-            self.spectrum.selected = idx
-            self.spectrum.update()
-
-    def _eq_added(self, hz, gain):
-        values = self._eq_values()
-        free = next((i for i in range(stage_param_eq.BAND_COUNT) if values[f"band{i}_type"] == "Off"), None)
-        if free is None:
-            self.status_label.setText("All 16 EQ bands are in use. Right-click a point to turn one off.")
-            return
-        if self.current_stage != "param_eq":
-            self._select_stage("param_eq")
-        self._eq_set(free, {"type": "Bell", "hz": round(hz, 1), "gain": round(gain, 1), "q": 1.0})
-        if not values.get("enabled"):
-            self._param_changed("param_eq", "enabled", True)
-            self._select_stage("param_eq")
-            self.cleanup.stage.open_group(free)
+        if not self._batch:
+            self._refresh_cleanup_controls()
 
     def _stage_action(self, stage_id, action):
         sr = self.project["sample_rate"] if self.project else 0
@@ -1087,16 +916,17 @@ class MainWindow(QMainWindow):
                     from aud_2_sbd.core import input_decode
                     r = input_decode.decode_to_array(ref, sr, 2)
                     return speed_estimate.from_reference(src_audio, sr, r, sr)
-                self._run("speed", work, "Measuring speed against the reference")
+                self.run_job("speed", work, "Measuring speed against the reference")
             else:
-                self._run("speed", lambda _ctx: speed_estimate.from_tuning(src_audio, sr), "Estimating tuning")
+                self.run_job("speed", lambda _ctx: speed_estimate.from_tuning(src_audio, sr), "Estimating tuning")
         elif stage_id == "azimuth":
             path = self._stage_input_path("azimuth")
-            self._run("azimuth", lambda _ctx: stage_azimuth.detect(working_file.open_read(path), sr), "Measuring azimuth")
+            self.run_job("azimuth", lambda _ctx: stage_azimuth.detect(working_file.open_read(path), sr),
+                         "Measuring azimuth")
         elif stage_id == "noise":
-            sel = self.timeline.selection
+            sel = self.cleanup_page.listen.timeline.selection
             if not sel:
-                QMessageBox.information(self, "Noise", "Shift+drag on the timeline over a stretch that is only noise.")
+                QMessageBox.information(self, "Noise", "Shift+drag on the waveform over a stretch that is only noise.")
                 return
             self._param_changed("noise", "profile_start_s", round(sel[0], 3))
             self._param_changed("noise", "profile_end_s", round(sel[1], 3))
@@ -1113,34 +943,40 @@ class MainWindow(QMainWindow):
                 r = input_decode.decode_to_array(ref, sr, 2)
                 f, db = stage_reference_match.curve(proc, r, sr, sr, values)
                 return stage_reference_match.fir(f, db, sr), f, db
-            self._run("refmatch", work, "Measuring the reference curve")
+            self.run_job("refmatch", work, "Measuring the reference curve")
         elif stage_id == "problem_bands":
             self._measure_band_levels(values)
         elif stage_id == "loudness":
             proc, live = self.engine.processed, copy.deepcopy(self.project.get("live"))
             ctx_fir = {"reference_fir": self.reference_firs.get("live")}
-            self._run("loudness", lambda ctx: export_render.measure(proc, sr, live, ctx_fir, ctx.progress),
-                      "Measuring loudness")
+            self.run_job("loudness", lambda ctx: export_render.measure(proc, sr, live, ctx_fir, ctx.progress),
+                         "Measuring loudness")
+
+    def _measure_bands_if_needed(self):
+        """Problem bands acts relative to the recording's own band levels: measure them the first time
+        a band mode is on (a goal slider, a preset or the full chain)."""
+        if not self.project or self.engine.processed is None or self.job is not None:
+            return
+        values = stage_registry.values(self.project.get("live"), stage_problem_bands)
+        wants = [b for b in ("bass", "mud", "harsh", "air") if values[f"{b}_mode"] != "Off"]
+        if values.get("enabled") and wants and not all(stage_problem_bands.measured(values, b) for b in wants):
+            self._measure_band_levels(values)
 
     def _measure_band_levels(self, values):
         if self.engine.processed is None:
             QMessageBox.information(self, "Problem bands", "Wait for the render, then Measure again.")
             return
         proc, sr = self.engine.processed, self.project["sample_rate"]
-        self._run("bandlevels", lambda _ctx: analyze_bands.levels(proc, sr, values), "Measuring band levels")
+        self.run_job("bandlevels", lambda _ctx: analyze_bands.levels(proc, sr, values), "Measuring band levels")
 
     def _done_bandlevels(self, band_levels):
-        """One undo step; the stage's thresholds follow the new levels at once."""
-        self.undo.record(self.project)
-        self._batch = True
-        try:
-            for k, v in analyze_bands.as_stage_values(band_levels).items():
-                self._param_changed("problem_bands", k, v)
-        finally:
-            self._batch = False
+        store = self.project.setdefault("live", {}).setdefault("problem_bands", {})
+        store.update(analyze_bands.as_stage_values(band_levels))
+        project_store.save(self.folder, self.project)
+        self.engine.update_stage(self.project["live"], "problem_bands", self.project["sample_rate"], {})
         if self.current_stage == "problem_bands":
             self._select_stage("problem_bands")
-        self.status_label.setText("Band levels measured. Problem bands now acts relative to this recording.")
+        self.status_label.setText("Band levels measured: the band sliders now act relative to this recording.")
 
     def _stage_input_path(self, stage_id):
         if self.repair_result:
@@ -1180,21 +1016,29 @@ class MainWindow(QMainWindow):
             if self.current_stage == "loudness":
                 self._select_stage("loudness")
 
-    # delta listen
+    # ------------------------------------------------------------------ listening
     def _delta_toggled(self, stage_id, on):
         module = stage_registry.by_id(stage_id)
         self.delta = (stage_id, module.SPEC.tier) if on else None
+        listen = self.cleanup_page.listen
+        listen.removed.blockSignals(True)
+        listen.removed.setChecked(False)
+        listen.removed.blockSignals(False)
         self._apply_delta()
+
+    def _removed_toggled(self, on):
+        self.delta = (live_chain.ALL, "all") if on else None
+        self._apply_delta()
+
+    def _toggle_removed(self):
+        self.cleanup_page.listen.removed.toggle()
 
     def _apply_delta(self):
         self.engine.delta_stage = None
         if self.delta is None:
-            path = self._result_path()
-            if path and self.mode != "lineup":
-                self._load_audio(path)
             return
         sid, tier = self.delta
-        if tier == "live":
+        if tier in ("live", "all"):
             self.engine.delta_stage = sid
         elif self.repair_result and sid in self.repair_result["stages"]:
             before = working_file.open_read(self._stage_input_path(sid))
@@ -1202,12 +1046,18 @@ class MainWindow(QMainWindow):
             self.engine.set_sources(playback_engine.DiffArray(before, after), self.engine.original,
                                     self.project["sample_rate"])
 
-    def _toggle_delta_key(self):
-        if self.current_stage and self.current_stage != "matrix":
-            on = self.delta is None or self.delta[0] != self.current_stage
-            self._delta_toggled(self.current_stage, on)
+    def _ab_toggled(self, original):
+        if original and self.engine.level_match:
+            self.engine.update_ab_gain()
+        self.engine.ab_original = original
 
-    # transport
+    def _toggle_ab(self):
+        listen = self.cleanup_page.listen
+        (listen.cleaned if listen.original.isChecked() else listen.original).setChecked(True)
+
+    def _toggle_loop(self):
+        (self.tracks_page if self.step == TRACKS else self.cleanup_page).listen.loop.toggle()
+
     def play_pause(self):
         if not self.engine.length:
             return
@@ -1218,16 +1068,15 @@ class MainWindow(QMainWindow):
                 self.engine.play()
             except Exception as e:  # noqa: BLE001 - no audio device is a message, not a crash
                 QMessageBox.warning(self, "Playback", f"Could not open the audio device:\n{e}")
-        self.transport.set_playing(self.engine.playing)
 
     def stop(self):
         self.engine.stop()
-        self.transport.set_playing(False)
 
     def _seek(self, seconds):
         if self.project:
             self.engine.seek(int(seconds * self.project["sample_rate"]))
-            self.timeline.set_playhead(seconds)
+            for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+                listen.timeline.set_playhead(seconds)
 
     def _loop_changed(self, loop):
         if not self.project:
@@ -1235,26 +1084,20 @@ class MainWindow(QMainWindow):
         sr = self.project["sample_rate"]
         if loop:
             self.engine.set_loop(int(loop[0] * sr), int(loop[1] * sr))
-            self.transport.loop_btn.setChecked(True)
             self._preview()
         else:
             self.engine.set_loop(None, None)
 
     def _loop_toggled(self, on):
+        tl = self._timeline()
         if not on:
             self.engine.set_loop(None, None)
-        elif self.timeline.loop:
-            self._loop_changed(self.timeline.loop)
-
-    def _ab_toggled(self, original):
-        if original and self.engine.level_match:
-            self.engine.update_ab_gain()
-        self.engine.ab_original = original
+        elif tl.loop:
+            self._loop_changed(tl.loop)
 
     def play_span(self, start_s, seconds):
-        """Play a stretch and stop after it (export's title check)."""
         self._seek(start_s)
-        self.timeline.center_on(start_s)
+        self._timeline().center_on(start_s)
         if not self.engine.playing:
             self.play_pause()
         self.stop_at = start_s + seconds
@@ -1267,28 +1110,33 @@ class MainWindow(QMainWindow):
         if self.stop_at is not None and pos >= self.stop_at:
             self.stop_at = None
             self.engine.pause()
-        self.timeline.follow = self.engine.playing
-        if self.engine.playing or abs(self.timeline.playhead - pos) > 1e-3:
-            self.timeline.set_playhead(pos)
-        self.transport.set_position(pos, self.engine.length / sr)
-        self.transport.set_playing(self.engine.playing)
+        for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+            if not listen.isVisible():
+                continue
+            listen.timeline.follow = self.engine.playing
+            if self.engine.playing or abs(listen.timeline.playhead - pos) > 1e-3:
+                listen.timeline.set_playhead(pos)
+            listen.set_position(pos, self.engine.length / sr)
+            listen.set_playing(self.engine.playing)
+            if self.engine.playing:
+                listen.meters.update_from(self.engine.meter_out)
         note = self.engine.watchdog()
         if note:
             self.status_label.setText(note)
         if self.engine.last_error:
             self.status_label.setText(self.engine.last_error)
             self.engine.last_error = None
-        if self.engine.playing:
-            self.meters.update_from(self.engine.meter_out)
-            if self.mode == "cleanup":
-                self.spectrum.feed(self.engine.spectrum_in, self.engine.spectrum_out, sr)
+        graph = self.cleanup_page.eq.parametric.graph
+        if self.engine.playing and graph.isVisible():
+            graph.feed(self.engine.spectrum_in, self.engine.spectrum_out, sr)
 
-    # tracks
+    # ------------------------------------------------------------------ tracks
     def add_marker(self):
         if not self.project:
             return
         self.undo.record(self.project)
         split_markers.add(self.project["markers"], self.engine.pos / self.project["sample_rate"])
+        self.project["splits_enabled"] = True
         self._markers_changed()
 
     def _remove_marker(self, idx):
@@ -1296,7 +1144,6 @@ class MainWindow(QMainWindow):
         markers = self.project["markers"]
         m = markers[idx]
         if m.get("from_end"):
-            # a marker made from a song end goes away with that end mark
             for src in self.project["sources"]:
                 ends = src.get("track_ends") or []
                 for k, t in enumerate(list(ends)):
@@ -1312,8 +1159,37 @@ class MainWindow(QMainWindow):
     def _marker_moved(self, idx, t):
         self.undo.record(self.project)
         m = self.project["markers"][idx]
-        m.pop("from_end", None)            # moved by hand: it is the user's marker now
+        m.pop("from_end", None)
         split_markers.move(self.project["markers"], idx, t)
+        self._markers_changed()
+
+    def _title_changed(self, idx, title):
+        self.undo.record(self.project)
+        markers = self.project.setdefault("markers", [])
+        if idx < 0:
+            markers.append({"t": 0.0, "title": title, "number": None})
+        else:
+            markers[idx]["title"] = title
+            markers[idx]["verified"] = False
+        self._markers_changed()
+
+    def _paste_titles(self):
+        total = self.engine.length / self.project["sample_rate"] if self.engine.length else 0.0
+        segs = split_markers.segments(self.project.get("markers") or [], total) if total else []
+        d = PasteTitlesDialog(len(segs), self)
+        if not d.exec():
+            return
+        titles = d.titles()
+        self.undo.record(self.project)
+        markers = self.project.setdefault("markers", [])
+        order = sorted(range(len(markers)), key=lambda i: markers[i]["t"])
+        lead = not markers or markers[order[0]]["t"] > 1.0
+        if lead and titles:
+            markers.append({"t": 0.0, "title": titles[0], "number": None})
+            titles = titles[1:]
+        for i, title in zip(order, titles):
+            markers[i]["title"] = title
+            markers[i]["verified"] = False
         self._markers_changed()
 
     def _markers_changed(self):
@@ -1321,25 +1197,25 @@ class MainWindow(QMainWindow):
         project_store.save(self.folder, self.project)
         self._refresh_tracks()
         self._refresh_overlays()
+        self._refresh_steps()
 
     def _refresh_tracks(self):
         if not self.project:
             return
-        early = {}
-        if self.project.get("matrix"):
-            ends = lineup_job.song_ends(self.project)
-            for i, m in enumerate(self.project["markers"]):
-                for e in ends:
-                    if abs(e["t"] - m["t"]) <= constants.TRACK_END_MERGE_S and e["early"]:
-                        early[i] = e["early"]
-        self.tracks.set_markers(self.project["markers"], self.project.get("splits_enabled"), early)
+        total = self.engine.length / self.project["sample_rate"] if self.engine.length else 0.0
+        self.tracks_page.set_markers(self.project.get("markers") or [], total, self.project.get("splits_enabled"))
+
+    def _refresh_overlays(self):
+        for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+            listen.timeline.markers = self.project.get("markers", [])
+            listen.timeline.update()
 
     def _splits_toggled(self, on):
         if self.project:
             self.project["splits_enabled"] = on
             project_store.save(self.folder, self.project)
 
-    # undo
+    # ------------------------------------------------------------------ undo
     def do_undo(self):
         if self.project and self.undo.undo(self.project):
             self._after_history()
@@ -1354,41 +1230,57 @@ class MainWindow(QMainWindow):
         self._refresh_chain_list()
         if self.current_stage and self.current_stage != "matrix":
             self._select_stage(self.current_stage)
-        self._sync_eq_handles(self._eq_values())
+        self._refresh_cleanup_controls()
         self._markers_changed()
-        if self.mode == "lineup":
-            self._refresh_lineup()
+        if self.step == LINEUP:
+            self.lineup_page.set_project(self.project, self._blend_ready())
         else:
             self._schedule_repair()
 
-    # analysis
+    # ------------------------------------------------------------------ analysis
+    def suggest(self):
+        """Analyze what is heard and set the goal sliders from it, as one undo step."""
+        path = self._result_path() if self.project else None
+        if not path:
+            QMessageBox.information(self, "Suggest settings", "Wait for the render to finish first.")
+            return
+        sr = self.project["sample_rate"]
+        pb = dict((self.project.get("live") or {}).get("problem_bands", {}))
+        self.run_job("analyze", lambda ctx: analyze_job.run(ctx, path, sr, problem_band_values=pb), "Analyzing",
+                     on_done=self._apply_suggested_goals)
+
+    def _apply_suggested_goals(self, report):
+        from aud_2_sbd.core import suggest_settings
+        goals = goal_controls.from_suggestions(suggest_settings.suggest(report))
+        if not goals:
+            self.status_label.setText("Nothing to suggest: the recording already sits close to the target.")
+            return
+        self.undo.record(self.project)
+        store = self.project.setdefault("live", {}).setdefault("problem_bands", {})
+        store.update(report.get("band_levels_values", {}))
+        self._editing = ("suggest",)
+        for key, value in goals.items():
+            self._goal_changed(key, value, True)
+            self._editing = ("suggest",)
+        self._editing = None
+        self.status_label.setText(f"Suggested: {goal_controls.summary(goals)}. One Undo takes it back.")
+
     def analyze(self):
         path = self._result_path() if self.project else None
         if not path:
             return
         sr = self.project["sample_rate"]
         pb = dict((self.project.get("live") or {}).get("problem_bands", {}))
-        self._run("analyze", lambda ctx: analyze_job.run(ctx, path, sr, problem_band_values=pb), "Analyzing")
+        self.run_job("analyze", lambda ctx: analyze_job.run(ctx, path, sr, problem_band_values=pb), "Analyzing")
 
     def _done_analyze(self, report):
-        self.report = report
-        self.spectrum.markers = [r["hz"] for r in report.get("resonances", [])]
+        self.cleanup_page.eq.parametric.graph.markers = [r["hz"] for r in report.get("resonances", [])]
         d = AnalyzeDialog(report, self)
-        d.apply_suggestion.connect(self._apply_suggestion)
-        d.apply_all.connect(self._apply_all_suggestions)
+        d.apply_suggestion.connect(lambda s: self._apply_suggestions([s]))
+        d.apply_all.connect(self._apply_suggestions)
         d.exec()
 
-    def _apply_all_suggestions(self, suggestions):
-        """Every suggestion as one undo step."""
-        self._apply_suggestions(suggestions)
-        self.status_label.setText(f"Applied {len(suggestions)} suggestions. One Undo reverses them all.")
-
-    def _apply_suggestion(self, s):
-        self._apply_suggestions([s])
-        self.status_label.setText(f"Applied: {s['title']}")
-
     def _apply_suggestions(self, suggestions):
-        """Apply suggestions as a single undo step."""
         self.undo.record(self.project)
         self._batch = True
         try:
@@ -1397,6 +1289,7 @@ class MainWindow(QMainWindow):
         finally:
             self._batch = False
         self._refresh_chain_list()
+        self._refresh_cleanup_controls()
 
     def _apply_one(self, s):
         stage = s["stage"]
@@ -1417,50 +1310,16 @@ class MainWindow(QMainWindow):
         for k, v in changes.items():
             self._param_changed(stage, k, v)
 
-    # matrix project creation
-    def create_matrix(self):
-        d = CreateMatrixDialog(self)
-        if not d.exec():
-            return
-        v = d.values()
-        folder = project_store.project_dir(v["name"])
-        if project_store.exists(folder):
-            QMessageBox.information(self, constants.APP_NAME, "A project with that name exists, opening it instead.")
-            self._open(folder)
-            return
-        project = project_store.new_project(v["name"])
-        project["matrix"] = True
-        project["sources"][0]["type"] = v["sources"][0]["type"]
-        for s in v["sources"][1:]:
-            source_slots.add_slot(project, s["type"])
-        project_store.save(folder, project)
-        self.folder, self.project = folder, project
-
-        def work(ctx):
-            n = len(v["sources"])
-            for i, s in enumerate(v["sources"], start=1):
-                sub = job_runner.JobContext(on_progress=lambda f, i=i: ctx.progress((i - 1 + f) / n),
-                                            on_status=ctx.status)
-                import_job.run(sub, folder, project, i, s["paths"], "join")
-        self._run("import", work, "Importing sources")
-
-    # export
+    # ------------------------------------------------------------------ export
     def export(self):
-        if not self.project:
-            return
-        if self.mode == "lineup":
-            self._set_mode("tracks")
-        total = self.engine.length / self.project["sample_rate"] if self.engine.length else 0.0
-        d = ExportDialog(self.project, total, self)
-        d.play_from.connect(self.play_span)
-        d.stop_playback.connect(lambda: (self.engine.pause(), setattr(self, "stop_at", None)))
-        if not d.exec():
+        form = self.export_page.form
+        if not self.project or form is None:
             return
         self.undo.record(self.project)
-        d.apply_to(self.project)
+        form.apply_to(self.project)
         project_store.save(self.folder, self.project)
         self._markers_changed()
-        opts = d.values()
+        opts = form.values()
         name = project_store.safe_name(opts["name"])
         ext = ".flac" if opts["format"] == "FLAC" else ".wav"
         clash = [p for p in (self.folder / f"{name}{ext}", self.folder / name, self.folder / f"{name}.txt") if p.exists()]
@@ -1475,27 +1334,31 @@ class MainWindow(QMainWindow):
             else:
                 opts["overwrite"] = True
         project, folder, settings = self.project, self.folder, self.settings
-        self._run("export", lambda ctx: export_job.run(ctx, folder, project, settings, opts), "Exporting")
+        self.run_job("export", lambda ctx: export_job.run(ctx, folder, project, settings, opts), "Exporting")
 
     def _done_export(self, written):
         QMessageBox.information(self, "Export", "Written:\n" + "\n".join(str(p) for p in written))
 
-    # presets and preferences
+    # ------------------------------------------------------------------ presets and settings
     def _fill_presets(self):
         self.preset_menu.clear()
         for name, preset in presets.all_presets().items():
             a = QAction(name, self)
-            a.triggered.connect(lambda _=False, p=preset: self._load_preset(p))
+            a.triggered.connect(lambda _=False, n=name, p=preset: self._load_preset(n, p))
             self.preset_menu.addAction(a)
 
-    def _load_preset(self, preset):
+    def _load_preset(self, name, preset):
         if not self.project:
             return
         self.undo.record(self.project)
-        presets.apply(self.project, self.current_source, preset)
+        if name in presets.BUILT_IN:
+            presets.apply_built_in(self.project, self.current_source, name)
+        else:
+            presets.apply(self.project, self.current_source, preset)
         project_store.save(self.folder, self.project)
         self._rebuild_chain()
         self._refresh_chain_list()
+        self._refresh_cleanup_controls()
         self._schedule_repair()
 
     def save_preset(self):
@@ -1515,9 +1378,12 @@ class MainWindow(QMainWindow):
             d.apply_to(self.settings)
             app_settings.save(self.settings)
             self.dark = themes.apply(self.app, self.settings["theme"])
-            self.spectrum.dark = self.dark
-            self.spectrum.update()
-            self.timeline.update()
+            for w in (self.cleanup_page.eq.parametric.graph, self.cleanup_page.eq.graphic.curve,
+                      self.lineup_page.drift):
+                w.dark = self.dark
+                w.update()
+            for listen in (self.cleanup_page.listen, self.tracks_page.listen):
+                listen.timeline.update()
             self.engine.stop()
             self.engine.device = self.settings.get("audio_device")
 
@@ -1532,8 +1398,8 @@ class MainWindow(QMainWindow):
         dialog.test_result.setText("Running...")
         model = self.settings.get("demucs", {}).get("model", "htdemucs")
         self._demucs_dialog = dialog
-        self._run("demucs_test", lambda _ctx: demucs_external.test(cfg["command"], cfg["env"], model),
-                  "Testing external Demucs")
+        self.run_job("demucs_test", lambda _ctx: demucs_external.test(cfg["command"], cfg["env"], model),
+                     "Testing external Demucs")
 
     def _done_demucs_test(self, r):
         text = (f"{'Worked' if r['ok'] else 'Failed'}: {r['seconds']:.1f} s for 10 s of audio "
@@ -1548,15 +1414,8 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
-def _scroll(widget):
-    s = QScrollArea()
-    s.setWidget(widget)
-    s.setWidgetResizable(True)
-    return s
-
-
 def _band_title(b):
-    """A band's toolbox title, so every band can be read without opening it."""
+    """A band's title in the full chain, so every band can be read without opening it."""
     if b["type"] == "Off":
         return f"Band {b['index'] + 1}: off"
     hz = f"{b['hz'] / 1000:.2f} kHz" if b["hz"] >= 1000 else f"{b['hz']:.0f} Hz"

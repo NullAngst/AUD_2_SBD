@@ -1,5 +1,28 @@
 # Changes
 
+2026.12.14 - UX overhaul / Backend overhaul
+
+* The window is rebuilt as five steps (Add audio, Line up, Clean up, Tracks, Export) with Back and Next; Line up is skipped for one recording
+* Add audio: name, drop or choose files, one card per recording (what it is, what it was recorded on, songs or parts), Add another recording, Add more files (next disc)
+* Clean up: the waveform and Play, Original and Cleaned (level matched) and Hear only what is removed stay on top; three tabs below: Fix problems, EQ, Full chain
+* Fix problems: seven goal sliders (crowd, hiss, boom, mud, harsh, dull, width), each with a typed value box, starting at 0 and capped; "custom" when changed in Full chain; Suggest settings sets them, one Undo
+* EQ: new Graphic EQ stage (LSP Graphic Equalizer x32, 16 Hz to 20 kHz) with a fader and value box per band over the plugin's measured curve; Parametric with a type and slider and value box for frequency, gain and Q per band, plus the interactive graph
+* Hear only what is removed covers the whole cleanup (repairs and live stages, not Loudness), against the original, delay-compensated
+* Tracks: split list with titles, Hear split, Paste track list, drag splits on the waveform
+* Export is a page; Next becomes "Export N tracks"
+* Line up: Line up automatically (place, follow, lock, build), coverage, a timing graph over the show with edits marked, edit list with Play here, Time follows, blend fill level, width and rise; Fix by hand opens the sync-pin timeline
+* New dense alignment (core/dense_align.py) with spectrum-shape matching (core/spectral_match.py): wide-to-narrow passes, edit and join-loss detection, each cut placed at a blank, a file join or where the alignments trade places
+* DVD VOB parts import as one stream (ffmpeg concat), so no audio frame is lost at each split
+* Blend: layers widen and rise where the front goes quiet; video recordings layer by default
+* LSP's multiband compressor detector tilt ("Pink BT") turned off on load
+* Problem bands thresholds follow the recording's own band levels, measured on first use; suggestions cap static band changes at 3 dB
+* Noise reduction defaults to hiss only (above 4 kHz, 50%)
+* Delta listen compensates each stage's delay, fractions of a sample included; the rumble filter is the high half of a Linkwitz-Riley split so its delta is exactly what it cuts
+* Built-in presets set the goal sliders instead of switching stages behind them
+* Removed: transport bar, tracks panel, mix panel, drift graph, new project, create matrix, import and export dialogs (all replaced by the pages)
+
+Reasons for changes: the interface still did not make it clear where to start or what to do next, the cleanup controls were stage names and raw knobs, and A/B made even slight changes sound washed out and thin. That was not the user: the multiband compressor's tilted detector plus fixed thresholds cut the bass, mud or harsh band by 10 to 20 dB nonstop on a loud recording, and delta listen played the music against a late copy of itself, so it sounded awful whatever was removed. Lining up a soundboard with VHS-sourced video failed: placement fitted one straight line per video part (up to 1.7 s off as the tape speed wandered), drift tracking only searched 40 ms around it, both video edits were missed by seconds, and it still reported 99.9% confidence. On that pair the new alignment lands within 3 ms median, 90% within 7 ms, finds both edits and all four VOB join losses, and reports 96%. Automatic song-break detection was built and dropped: on the same show it found 12 to 14 of 23 breaks with 9 to 16 false ones.
+
 2026.12.09 - UX overhaul
 
 * New window: one timeline with an overview strip, zoom from the whole show down to single samples, and modes along the top (Line up, Clean up, Tracks, Export)

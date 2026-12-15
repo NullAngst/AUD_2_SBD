@@ -1,17 +1,17 @@
-"""Export: tags first, then the tracks (with Verify each title), then render settings.
+"""Step 5, Export: tags first, then the tracks (with Verify each title), then the files to write.
 
 With Verify each title on, "Play next unverified" plays the first seconds of the next track whose
-title is not confirmed yet; correct the title if needed and press "Title is right". Render warns
-when titles are still unverified. Playback goes through the main window's transport.
+title is not confirmed yet; correct the title if needed and press "Title is right". Export warns
+when titles are still unverified. Playback goes through the main window.
 """
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox,
-                             QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-                             QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
+                             QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
 from aud_2_sbd.core import split_markers
-from aud_2_sbd.ui.transport_bar import clock
+from aud_2_sbd.ui.time_text import clock
 
 FIELDS = (("artist", "Artist"), ("date", "Date"), ("venue", "Venue"), ("location", "City, state/country"),
           ("album", "Album / event"), ("source", "Source"), ("lineage", "Lineage"), ("taper", "Taper"),
@@ -19,22 +19,54 @@ FIELDS = (("artist", "Artist"), ("date", "Date"), ("venue", "Venue"), ("location
 VERIFY_SECONDS = 8.0
 
 
-class ExportDialog(QDialog):
+class ExportPage(QWidget):
+    """The page around the form: a heading, the form, and the Export button. The form is rebuilt
+    for each project (set_project), since its rows come from the project's splits."""
+    play_from = pyqtSignal(float, float)       # start s, seconds
+    stop_playback = pyqtSignal()
+    export = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Export")
+        title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        lay.addWidget(title)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        lay.addWidget(self.scroll, 1)
+        row = QHBoxLayout()
+        self.where = QLabel("")
+        self.where.setEnabled(False)
+        row.addWidget(self.where, 1)
+        lay.addLayout(row)
+        self.label = "Export"           # the main window's Next button shows this
+        self.form = None
+
+    def set_project(self, project, total_s, folder=None):
+        self.form = ExportForm(project, total_s)
+        self.form.play_from.connect(self.play_from)
+        self.form.stop_playback.connect(self.stop_playback)
+        self.scroll.setWidget(self.form)
+        self.where.setText(f"Saves to {folder}, with a copy of the originals and an info .txt." if folder else "")
+        n = len(self.form.rows) or 1
+        self.label = f"Export {n} track{'s' if n > 1 else ''}" if self.form.rows else "Export the show"
+
+    def _export(self):
+        if self.form is not None and self.form.ready():
+            self.export.emit()
+
+
+class ExportForm(QWidget):
     play_from = pyqtSignal(float, float)       # start s, seconds
     stop_playback = pyqtSignal()
 
     def __init__(self, project, total_s, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Export")
         self.project = project
         self.total_s = total_s
-        outer = QVBoxLayout(self)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QWidget()
-        lay = QVBoxLayout(body)
-        scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
+        lay = QVBoxLayout(self)
 
         show = QGroupBox("Show")
         grid = QGridLayout(show)
@@ -78,7 +110,7 @@ class ExportDialog(QDialog):
         self.rows = self._rows(markers)
         self.table = QTableWidget(len(self.rows), 4)
         self.table.setHorizontalHeaderLabels(["#", "Title", "Length", "Verified"])
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setVisible(False)
         for r, row in enumerate(self.rows):
             self.table.setItem(r, 0, _ro(f"{row['number']:02d}"))
@@ -102,7 +134,7 @@ class ExportDialog(QDialog):
         walk.addWidget(self.count)
         tl.addLayout(walk)
         if not self.rows:
-            tl.addWidget(QLabel("No split markers: the show exports as one file. Add song ends in Line up or Tracks."))
+            tl.addWidget(QLabel("No splits: the show exports as one file. Add splits in Tracks."))
         lay.addWidget(tracks)
 
         render = QGroupBox("Render")
@@ -133,16 +165,9 @@ class ExportDialog(QDialog):
         for w in (self.full, self.info, self.adjusted):
             form.addRow(w)
         lay.addWidget(render)
-
-        buttons = QDialogButtonBox()
-        self.render_btn = buttons.addButton("Render", QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._render)
-        buttons.rejected.connect(self.reject)
-        outer.addWidget(buttons)
+        lay.addStretch(1)
         self.current = None
         self._refresh_count()
-        self.resize(720, 760)
 
     def _rows(self, markers):
         """One row per exported track. The stretch before the first marker counts when it is a track."""
@@ -209,15 +234,15 @@ class ExportDialog(QDialog):
         row = self.rows[item.row()]
         row["title"] = item.text()
 
-    def _render(self):
+    def ready(self):
+        """True when it is fine to go ahead: titles verified, or the user says go anyway."""
         self.stop_playback.emit()
         left = len(self._unverified())
         if self.verify.isChecked() and left:
             answer = QMessageBox.question(self, "Export", f"{left} track title{'s are' if left > 1 else ' is'} not "
-                                          "verified yet. Render anyway?")
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self.accept()
+                                          "verified yet. Export anyway?")
+            return answer == QMessageBox.StandardButton.Yes
+        return True
 
     # results
     def apply_to(self, project):

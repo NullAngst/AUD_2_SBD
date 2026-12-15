@@ -10,7 +10,9 @@ A check to run every couple of months. Most of it is making sure the things AUD_
    - **Python packages**: everything installs from wheels only (`--only-binary`). A failure here that Pick Python did not predict means a wheel was pulled between the two steps. Re-run.
    - **LSP Plugins**: the release asset names changed. Look at the latest release on the lsp-plugins GitHub page and fix the `-Linux-<arch>.7z` match in `packaging/fetch_lsp.sh`.
    - **Tests, `test_lsp_parameter_names_exist`**: LSP renamed a parameter. The error names it. Load the plugin in Python (`pedalboard.load_plugin(path, plugin_name=...)`) and print `list(plugin.parameters)` to find the new name, then fix it in the matching `aud_2_sbd/core/stage_*.py`. The plugin names themselves live in `aud_2_sbd/constants.py`.
-   - **Tests, matrix**: something changed in numpy or scipy behavior. `tests/test_matrix_alignment.py` is the one that matters most: it rebuilds a 1.75% fast source with tape wobble and room noise, and must recover the speed within 50 ppm and the offset within 1 ms.
+   - **Tests, matrix**: something changed in numpy or scipy behavior. `tests/test_matrix_alignment.py` rebuilds a 1.75% fast source with tape wobble and room noise, and must recover the speed within 50 ppm and the offset within 1 ms. `tests/test_dense_align.py` gives a far-mic follower with wobble, an edit and a placement half a second off, and the aligner must find the edit at its blank and stay within 15 ms.
+   - **Tests, `test_multiband_detector_is_not_tilted`**: LSP renamed the multiband compressor's `envelope_boost` parameter or its "None" value. Without that setting every Problem bands threshold acts 9 to 21 dB too low. Find the new name as above and fix `LSP_LOAD_DEFAULTS` in `aud_2_sbd/constants.py`.
+   - **Tests, `test_graphic_eq_moves_its_band`**: LSP renamed the graphic equalizer's band parameters (`band_gain_1k_db` and so on). Fix `key()` in `aud_2_sbd/core/stage_graphic_eq.py`.
    - **Shellcheck**: fix what it says. Keep scripts clean with no warnings.
 
 ## 2. Build a test release
@@ -22,9 +24,10 @@ A check to run every couple of months. Most of it is making sure the things AUD_
    - **appimagetool**: the continuous release moved. Check the AppImage/appimagetool releases page and fix the URL in `build_appimage.sh`.
    - **Size check**: the AI AppImage hit 2 GiB, which GitHub refuses. Usually torch grew. Look for torch parts the app does not need and exclude them in the PyInstaller step.
    - **aarch64 runner**: `ubuntu-22.04-arm` is free for public repositories only. If the repo goes private, that job needs a paid runner or has to be dropped.
-3. Download the standard x86_64 AppImage and run it. Make a project from any short recording, analyze it, play it, toggle A/B and Delta, export FLAC. Check the info `.txt` looks right.
-4. Do the same with the AI build and run Stem rebalance on 30 seconds.
-5. Delete the test release and its tag.
+3. Download the standard x86_64 AppImage and run it. Make a project from any short recording, press Suggest settings, play it, toggle Original and Cleaned and "Hear only what is removed" (it should be quiet with nothing set), move a graphic EQ fader and watch the curve, export FLAC. Check the info `.txt` looks right.
+4. If you have two recordings of one show, run Line up automatically on them and play a couple of the listed edits.
+5. Do the same with the AI build and run Stem rebalance on 30 seconds.
+6. Delete the test release and its tag.
 
 ## 3. Check the runner image
 

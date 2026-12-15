@@ -13,6 +13,7 @@ from scipy import signal
 
 from aud_2_sbd.core import stage_registry
 
+ALL = "all"         # delta_stage for the whole chain: the cleanup before Loudness, for "what is removed"
 FRAC_HALF = 16      # fractional-delay filter: 2 * FRAC_HALF + 1 taps, FRAC_HALF samples of its own delay
 
 
@@ -96,6 +97,9 @@ class Chain:
         """Whole samples of delay through the whole chain."""
         return int(round(sum(self.latency_of(sid) for sid, _ in self.stages)))
 
+    def latency_before_loudness(self):
+        return int(round(sum(self.latency_of(sid) for sid, _ in self.stages if sid != "loudness")))
+
     def _delayed(self, stage_id, x):
         n = self.latency_of(stage_id)
         if n < 0.02:
@@ -137,6 +141,12 @@ class Chain:
 
     def process(self, block, delta_stage=None, bypass=False):
         x = np.asarray(block, dtype=np.float32)
+        if delta_stage == ALL:
+            # everything but Loudness: a level change is not something taken out
+            for sid, proc in self.stages:
+                if sid != "loudness":
+                    x = proc.process(x)
+            return x
         if bypass:
             return x
         delta = None

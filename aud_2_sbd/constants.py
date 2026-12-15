@@ -2,7 +2,7 @@
 from pathlib import Path
 
 APP_NAME = "AUD_2_SBD"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 REPO_URL = "https://github.com/NullAngst/AUD_2_SBD"
 
 # Where things live on disk
@@ -153,3 +153,8 @@ JOIN_STEP_S = 0.015             # next to a file join, a step this big is audio 
 EDIT_CONFIRM_POINTS = 3         # windows after a step that must agree before it counts
 JOIN_GAP_MAX_S = 0.5            # a step this small, right at a Source 1 file join, is time lost at the join
 EDIT_BLANK_DB = -50.0           # a stretch of Source 1 this quiet near an edit is where the edit is
+
+
+# Files Add audio picks up from a dropped folder
+MEDIA_EXTENSIONS = (".flac", ".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wv", ".ape", ".aif", ".aiff",
+                    ".shn", ".mka", ".mkv", ".mp4", ".mov", ".avi", ".vob", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm")

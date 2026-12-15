@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import analyze_loudness, level_meter
+from aud_2_sbd.core import analyze_loudness, level_meter, live_chain
 
 
 def import_sounddevice():
@@ -374,6 +374,21 @@ class PlaybackEngine:
                     block = block * self.ab_gain
                 if len(block):
                     self.spectrum_in = block.mean(axis=1)[-4096:].copy()
+            elif self._delta_stage == live_chain.ALL and self.original is not None:
+                # what the whole cleanup takes out: repairs and live stages (not Loudness) against
+                # the original, held back by the same delay so the two line up
+                block = self._read(frame, n)
+                if self.chain is not None:
+                    block = self.chain.process(block, delta_stage=live_chain.ALL)
+                    lag = self.chain.latency_before_loudness()
+                else:
+                    lag = 0
+                oi = self._orig_index(frame) - lag
+                orig = np.asarray(self.original[max(oi, 0):max(oi + len(block), 0)], dtype=np.float32).reshape(-1, 2)
+                if len(orig) < len(block):
+                    pad = np.zeros((len(block) - len(orig), 2), dtype=np.float32)
+                    orig = np.concatenate([pad, orig]) if oi < 0 else np.concatenate([orig, pad])
+                block = np.asarray(block, dtype=np.float32).reshape(-1, 2) - orig
             else:
                 block = self._read(frame, n)
                 if len(block):

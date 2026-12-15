@@ -207,8 +207,15 @@ def drift_report(place_runs, segs, spans, cuts, rows, file_starts):
                       "source_s": round(at_t, 3), "timeline_s": round(at_u, 3),
                       "missing_s": round(c["skipped"], 3), "placed_by": c["how"]})
     fin = np.isfinite(offs)
+    map_t, map_u = [], []
+    for (t, u), (lo, hi) in zip(segs, spans):
+        k = (t >= lo) & (t <= hi)
+        step_k = max(1, int(k.sum()) // 600)
+        map_t += list(np.round(t[k][::step_k], 3)) + [None]
+        map_u += list(np.round(u[k][::step_k], 3)) + [None]
     return {
         "method": "spectral",
+        "map_t": map_t[:-1], "map_u": map_u[:-1],
         "times": np.round(times[fin], 3).tolist(), "offsets_ms": np.round(offs[fin] * 1000, 2).tolist(),
         "scores": [1.0] * int(fin.sum()),
         "smooth_times": np.round(st, 3).tolist(), "smooth_ms": np.round(so_ms, 2).tolist(),
