@@ -5,6 +5,11 @@ sources are never summed as equals. The lead source (the first in slot order tha
 at that moment) plays at full level; other sources sit under it as a layer at their own level;
 where the master is missing, the next source takes the lead, matched in tone and loudness to
 the master, with equal-power crossfades.
+
+A layer can be widened (side gain), and it rises toward the lead's level wherever the lead goes
+quiet, such as a soundboard between songs, where the crowd and the room are all there is to
+hear. It rises over LAYER_RISE_ATTACK_S and drops back fast (LAYER_RISE_RELEASE_S) when the
+lead comes back, so the lead always stays in front.
 """
 import numpy as np
 from scipy import signal
@@ -60,7 +65,48 @@ def prepare(sources, sr):
         layered = signal.sosfilt(s["layer_sos"], xb, axis=0) if s["layer_sos"] is not None else xb
         level = float(lay.get("level_db", constants.LAYER_LEVEL_DB))
         s["layer_gain"] = 10 ** ((la + level - analyze_loudness.integrated_lufs(layered, sr)) / 20)
+    master["music_db"] = _music_level(master["audio"], master["weight"], sr)
     return sources
+
+
+def _music_level(audio, weight, sr, windows=40, win_s=10.0):
+    """Median short-term level of the lead where it plays, in dBFS (the yardstick for 'gone quiet')."""
+    n = int(win_s * sr)
+    levels = []
+    for start in np.linspace(0, max(audio.shape[0] - n, 0), windows).astype(int):
+        if np.asarray(weight[start:start + n, 0]).min() > 0.5:
+            x = np.asarray(audio[start:start + n], dtype=np.float32).mean(axis=1)
+            levels.append(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-9))
+    return float(np.median(levels)) if levels else -20.0
+
+
+def rise_weight(front, sr, music_db):
+    """0 where the lead plays at its usual level, 1 where it has gone quiet, with a slow rise and a
+    fast drop back. front: mono lead signal."""
+    hop = max(int(sr * constants.LAYER_RISE_HOP_S), 1)
+    n = len(front) // hop + 1
+    pad = np.zeros(n * hop, dtype=np.float32)
+    pad[:len(front)] = front
+    lev = 20 * np.log10(np.sqrt((pad.reshape(n, hop) ** 2).mean(axis=1)) + 1e-9) - music_db
+    lo, hi = constants.LAYER_RISE_QUIET_DB
+    target = np.clip((hi - lev) / (hi - lo), 0, 1)
+    up = np.exp(-constants.LAYER_RISE_HOP_S / constants.LAYER_RISE_ATTACK_S)
+    down = np.exp(-constants.LAYER_RISE_HOP_S / constants.LAYER_RISE_RELEASE_S)
+    w, out = float(target[0]), np.empty(n, dtype=np.float32)
+    for i, x in enumerate(target):
+        c = up if x > w else down
+        w = c * w + (1 - c) * x
+        out[i] = w
+    return np.repeat(out, hop)[:len(front)]
+
+
+def widen(x, width):
+    """Side gain on a stereo block."""
+    if width == 1.0 or x.shape[1] != 2:
+        return x
+    m = (x[:, 0] + x[:, 1]) / 2
+    d = (x[:, 0] - x[:, 1]) / 2 * width
+    return np.stack([m + d, m - d], axis=1)
 
 
 def _shifted(arr, a, b, d):
@@ -133,6 +179,7 @@ def blend(sources, sr, out_path, settings, progress=None, chunk_s=30.0):
                 lx = _shifted(s["audio"], a, b, d)
                 lw = _shifted(s["weight"], a, b, d)[:, 0]
                 lx = signal.sosfilt(s["layer_sos"], lx, axis=0) if s.get("layer_sos") is not None else lx
+                lx = widen(lx, float(s["layer"].get("width", constants.LAYER_WIDTH)))
                 layers.append((lx * s["layer_gain"], lw > 0.5))
             else:
                 layers.append(None)
@@ -148,12 +195,18 @@ def blend(sources, sr, out_path, settings, progress=None, chunk_s=30.0):
         for k in range(len(sources)):
             mix += leads[k] * np.sqrt(np.clip(lead_share[k], 0, 1))[:, None]
         if "layer" in modes:
+            front = mix.mean(axis=1)
+            music_db = sources[0].get("music_db", -20.0)
             for k in range(1, len(sources)):
                 if layers[k] is None:
                     continue
                 lx, lcov = layers[k]
                 under = sum(lead_share[j] for j in range(len(sources)) if j != k)
-                mix += lx * (ramp(lcov, fade) * np.clip(under, 0, 1))[:, None]
+                rise_db = float(sources[k]["layer"].get("rise_db", constants.LAYER_RISE_DB))
+                g = ramp(lcov, fade) * np.clip(under, 0, 1)
+                if rise_db > 0:
+                    g = g * 10 ** (rise_weight(front, sr, music_db) * rise_db / 20)
+                mix += lx * g[:, None]
         if "crossover" in modes and xo.get("band_sources"):
             ids = [int(v) - 1 for v in xo["band_sources"]]
             if all(0 <= v < len(sources) for v in ids):

@@ -2,7 +2,7 @@
 from pathlib import Path
 
 APP_NAME = "AUD_2_SBD"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 REPO_URL = "https://github.com/NullAngst/AUD_2_SBD"
 
 # Where things live on disk
@@ -32,8 +32,13 @@ LSP_PARAMETRIC_EQ = "Parametric Equalizer x16 Stereo"
 LSP_MULTIBAND_COMPRESSOR = "Multiband Compressor Stereo x8"
 LSP_COMPRESSOR = "Compressor Stereo"
 LSP_DEESSER = "Deesser Stereo"
+LSP_GRAPHIC_EQ = "Graphic Equalizer x32 Stereo"
 LSP_EXPANDER = "Expander Stereo"
 LSP_LIMITER = "Limiter Stereo"
+# Set on every load. LSP's multiband compressor ships with its detector tilted ("Pink BT"),
+# which made it hear 4 kHz about 21 dB and 100 Hz about 9 dB louder than they are, so every
+# threshold acted far below where it was set.
+LSP_LOAD_DEFAULTS = {LSP_MULTIBAND_COMPRESSOR: {"envelope_boost": "None"}}
 
 # Audio formats
 SOURCE_TYPES = ("SBD", "AUD", "Video", "Other")
@@ -107,6 +112,12 @@ LAYER_LEVEL_RANGE_DB = (-18.0, -6.0)
 LAYER_HIGHPASS_HZ = 120.0
 LAYER_DELAY_MS = 5.0
 LAYER_DELAY_RANGE_MS = (-20.0, 20.0)
+LAYER_WIDTH = 1.4               # side gain on a layer: it fills the stage around the lead
+LAYER_RISE_DB = 7.0             # how far a layer comes up where the lead has gone quiet
+LAYER_RISE_QUIET_DB = (-28.0, -12.0)   # lead level under its usual level: full rise at the first, none at the second
+LAYER_RISE_ATTACK_S = 0.3
+LAYER_RISE_RELEASE_S = 0.06
+LAYER_RISE_HOP_S = 0.01
 GAP_FILL_FADE_S = 1.5
 MATCH_AMOUNT = 0.8
 MATCH_MAX_BOOST_LOW_DB = 10.0
@@ -118,3 +129,32 @@ SPEED_CENTS_RANGE = (-300.0, 300.0)
 
 # Themes
 THEMES = ("Light", "Dark")
+
+# Problem bands: band levels measured from the recording, thresholds set relative to them
+BAND_LEVEL_WINDOW_S = 0.05      # short-term RMS, close to the compressor's own detector
+BAND_LEVEL_CHUNK_S = 8.0        # long recordings are sampled in chunks this long
+BAND_LEVEL_CHUNKS = 48
+BAND_LEVEL_FLOOR_DB = 45.0      # windows this far under the loudest are silence or fades
+SUGGEST_MAX_BAND_OFFSET_DB = 3.0   # analysis never suggests a static band cut or boost past this
+
+# Spectral matching (core/spectral_match.py): for pairs whose waveforms never agree in phase
+SPECTRAL_SR = 8000
+SPECTRAL_HOP = 40               # 5 ms frames
+SPECTRAL_NPERSEG = 512
+SPECTRAL_BAND_HZ = (250.0, 3500.0)
+SPECTRAL_LEVEL_FRAMES = 401     # 2 s: the slow level taken out of each band
+SPECTRAL_MIN_QUALITY = 1.8      # peak over the best other peak; under this a window does not count
+TRACK_SPECTRAL_BELOW = 0.5      # drift tracking switches to spectral matching when GCC-PHAT locks less than this
+TRACK_SPECTRAL_WINDOW_S = 6.0
+TRACK_SPECTRAL_HOP_S = 1.0
+TRACK_SPECTRAL_SEARCH_S = 0.3
+EDIT_MIN_STEP_S = 0.08          # an offset step this big that holds is an edit
+JOIN_STEP_S = 0.015             # next to a file join, a step this big is audio lost at the join
+EDIT_CONFIRM_POINTS = 3         # windows after a step that must agree before it counts
+JOIN_GAP_MAX_S = 0.5            # a step this small, right at a Source 1 file join, is time lost at the join
+EDIT_BLANK_DB = -50.0           # a stretch of Source 1 this quiet near an edit is where the edit is
+
+
+# Files Add audio picks up from a dropped folder
+MEDIA_EXTENSIONS = (".flac", ".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wv", ".ape", ".aif", ".aiff",
+                    ".shn", ".mka", ".mkv", ".mp4", ".mov", ".avi", ".vob", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm")

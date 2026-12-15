@@ -96,3 +96,21 @@ def test_a_broken_chain_pauses_instead_of_killing_the_stream(tmp_path, monkeypat
     assert not e.playing
     assert e.last_error and "plugin fell over" in (tmp_path / "playback.log").read_text()
     e.shutdown()
+
+
+def test_whole_cleanup_delta_is_silent_when_nothing_changes(sr, music):
+    """With repairs that change nothing and only Loudness live, "what is removed" is silence."""
+    from aud_2_sbd.core import live_chain
+    from aud_2_sbd.jobs import playback_engine
+    x = music(sr, 4) * 0.2
+    eng = playback_engine.PlaybackEngine()
+    eng.set_sources(x.copy(), x.copy(), sr)
+    eng.set_chain(live_chain.build({"rumble": {"enabled": False}, "loudness": {"enabled": False}}, sr))
+    eng.delta_stage = live_chain.ALL
+    eng._playing = True
+    blocks = []
+    while len(blocks) < 20 and eng._render_one():
+        blocks.append(eng._queue[-1][2])
+    eng._playing = False
+    assert blocks
+    assert np.abs(np.concatenate(blocks)).max() < 1e-3

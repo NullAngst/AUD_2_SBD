@@ -115,3 +115,46 @@ def coefficients(typ, hz, gain_db, q, sr):
     else:
         raise ValueError(f"unknown band type {typ!r}")
     return np.array(b) / a[0], np.array(a) / a[0]
+
+
+class GraphicMeasurer:
+    """The graphic EQ's real curve, from a private LSP Graphic Equalizer x32. LSP's bands overlap so
+    neighbours sum flat, which means one fader alone peaks under its own setting: the curve drawn
+    has to be the plugin's, not the fader positions. Use from one thread only."""
+
+    def __init__(self):
+        self.plugin = None
+        self.failed = False
+        self.last = None
+
+    def curve(self, values, freqs, sr):
+        """dB at freqs for graphic EQ settings (the stage's values); None if LSP is not there."""
+        from aud_2_sbd.core import stage_graphic_eq
+        key = (tuple(round(float(values[f"g_{stage_graphic_eq.key(h)}"]), 2) for h in stage_graphic_eq.BANDS),
+               sr, len(freqs))
+        if self.last and self.last[0] == key:
+            return self.last[1]
+        if all(v == 0 for v in key[0]):
+            out = np.zeros(len(freqs))
+        else:
+            out = self._measure(values, freqs, sr)
+        self.last = (key, out)
+        return out
+
+    def _measure(self, values, freqs, sr):
+        if self.failed:
+            return None
+        try:
+            from aud_2_sbd.core import lsp_plugin_loader, stage_graphic_eq
+            if self.plugin is None:
+                self.plugin = lsp_plugin_loader.load(constants.LSP_GRAPHIC_EQ)
+            lsp_plugin_loader.set_params(self.plugin, stage_graphic_eq.lsp_values(values, self.plugin.parameters))
+            self.plugin.process(np.zeros((2, IMPULSE), np.float32), sr, reset=False)
+            x = np.zeros((2, IMPULSE), np.float32)
+            x[:, 0] = 1.0
+            y = self.plugin.process(x, sr, reset=False)[0]
+        except Exception:  # noqa: BLE001 - no LSP: no curve, the faders still work
+            self.failed = True
+            return None
+        f = np.fft.rfftfreq(IMPULSE, 1 / sr)
+        return np.interp(freqs, f, 20 * np.log10(np.abs(np.fft.rfft(y)) + 1e-12))

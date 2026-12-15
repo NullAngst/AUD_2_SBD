@@ -60,7 +60,9 @@ def load(name):
     path = bundle_path()
     if path is None:
         raise FileNotFoundError("LSP Plugins VST3 bundle not found")
-    return pedalboard.load_plugin(str(path), plugin_name=name)
+    plugin = pedalboard.load_plugin(str(path), plugin_name=name)
+    set_params(plugin, constants.LSP_LOAD_DEFAULTS.get(name, {}))
+    return plugin
 
 
 def set_params(plugin, values):

@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import analyze_loudness, level_meter
+from aud_2_sbd.core import analyze_loudness, level_meter, live_chain
 
 
 def import_sounddevice():
@@ -76,6 +76,7 @@ class PlaybackEngine:
         self.last_error = None       # newest playback problem, for the status bar
         self.underruns = 0           # callbacks that found the queue empty while playing
         self._ab_original = False
+        self._ab_offset = 0
         self._bypass = False
         self._delta_stage = None
         self._playing = False
@@ -141,8 +142,11 @@ class PlaybackEngine:
 
     @ab_original.setter
     def ab_original(self, value):
+        # the original is held back by the chain's own delay, so switching never jumps in time
+        offset = self.chain.latency() if (value and self.chain is not None) else 0
         with self.lock:
             self._ab_original = bool(value)
+            self._ab_offset = offset
             self._flush_queue()
 
     @property
@@ -361,12 +365,30 @@ class PlaybackEngine:
                     self.chain.reset()
             n = min(constants.PLAYBACK_BLOCK, end - frame)
             if self._ab_original and self.original is not None:
-                oi = self._orig_index(frame)
-                block = np.asarray(self.original[oi:oi + n], dtype=np.float32)
+                oi = self._orig_index(frame) - self._ab_offset
+                block = np.asarray(self.original[max(oi, 0):max(oi + n, 0)], dtype=np.float32)
+                if oi < 0 and len(block) < n:
+                    block = np.concatenate([np.zeros((n - len(block), block.shape[1] if block.ndim == 2 else 2),
+                                                     dtype=np.float32), block.reshape(-1, 2)])
                 if self.level_match:
                     block = block * self.ab_gain
                 if len(block):
                     self.spectrum_in = block.mean(axis=1)[-4096:].copy()
+            elif self._delta_stage == live_chain.ALL and self.original is not None:
+                # what the whole cleanup takes out: repairs and live stages (not Loudness) against
+                # the original, held back by the same delay so the two line up
+                block = self._read(frame, n)
+                if self.chain is not None:
+                    block = self.chain.process(block, delta_stage=live_chain.ALL)
+                    lag = self.chain.latency_before_loudness()
+                else:
+                    lag = 0
+                oi = self._orig_index(frame) - lag
+                orig = np.asarray(self.original[max(oi, 0):max(oi + len(block), 0)], dtype=np.float32).reshape(-1, 2)
+                if len(orig) < len(block):
+                    pad = np.zeros((len(block) - len(orig), 2), dtype=np.float32)
+                    orig = np.concatenate([pad, orig]) if oi < 0 else np.concatenate([orig, pad])
+                block = np.asarray(block, dtype=np.float32).reshape(-1, 2) - orig
             else:
                 block = self._read(frame, n)
                 if len(block):

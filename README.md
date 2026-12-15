@@ -29,50 +29,44 @@ The two builds open the same projects. A project that uses Stem rebalance opens 
 
 ## The window
 
-One timeline in the middle, the controls for the current mode on the right, transport at the bottom. Modes along the top: Line up (matrix projects only), Clean up, Tracks, and Export.
+Five steps across the top: Add audio, Line up, Clean up, Tracks and Export. Each step shows a line of where it stands, and Back and Next at the bottom walk through them in order. Line up is skipped when there is only one recording. You can click any step to go straight to it.
 
-- Zoom from the whole show down to single samples with the Zoom slider, Ctrl+wheel (zooms where the pointer is), or + and -. Z fits the whole show. The strip at the very top is the whole show; click or drag it to move around.
-- The wheel or a plain drag scrolls. A click puts the playhead there. Drag on the ruler to set a loop region. Shift+drag in a lane to select a stretch (a noise profile, a range missing from Source 1).
+Keys that work everywhere: Space plays and pauses, B switches Original and Cleaned, L toggles the loop, M adds a split at the playhead, D toggles "Hear only what is removed", + and - zoom the waveform, Z fits the whole show, Ctrl+Z undoes.
+
+On a waveform, a click puts the playhead there, Shift+drag selects a stretch (a loop, or a noise profile), Ctrl+wheel zooms where the pointer is, and the strip on top is the whole show.
 
 ## Cleaning up one recording
 
-1. File > New project. Give it a name, which becomes the folder `~/Music/AUD_2_SBD/<name>/`.
-2. Import your file or files. With several files (tape sides, DAT tracks) pick either "Join" to butt them together into one continuous file, with no crossfade, or "Tracks" to keep them as separate tracks.
-3. AUD_2_SBD copies your originals into the project folder under their own file names, and never touches them again. For a set on more than one disc, import disc 1, then File > Add files (next disc) (Ctrl+Shift+I) for disc 2, and so on. Each disc goes on right after the one before, with no gap and no crossfade; everything already placed keeps its position. A split marker goes at the start of each new disc, the tags and info file list it as its own disc, and its originals go in a `Disc 2/` folder (or whichever number) so files named the same on both discs do not collide. In a matrix, pick which source the files belong to. Video files count as audio sources: the audio stream is copied losslessly into a `.mka`, the video is not copied.
-4. Pick a preset that matches the source: Cassette, DAT, Handheld recorder, or Phone or video. Or start from nothing.
-5. In Clean up, press "Analyze and suggest settings". It reads the recording and suggests settings for every stage: speed, azimuth, clipping, dropouts, hum, noise, and a tonal target. Apply the ones you want one at a time, or Apply all. Each Apply, and Apply all as a whole, is one Undo step.
-6. Work down the chain on the right. The first group, from Channel tools to Dereverb, renders to the cache since those stages are too heavy for real time. The second group, from Rumble filter to Loudness, plays live. The spectrum under the timeline shows original, processed and target. With the Parametric EQ, every band draws its real curve (measured from the equalizer itself) on its own dB scale, with the whole EQ as a bold line: drag a point for frequency and gain, use the wheel over it for Q (Shift for fine steps), double-click empty space to add a band, right-click a point to turn it off. Clicking a point opens that band in the panel, and the panel lists every band's settings in its titles.
-7. Use A/B to compare with the original at matched loudness, and Delta to hear only what a stage removes. If Delta plays music, that stage is eating music.
-8. In Tracks, mark where songs end (Shift+1 at the playhead) or where tracks start (M). Each becomes a split point. Titles go in the track list; drag a flag on the ruler to move it.
-9. Export (Ctrl+E). It opens on the show's tags (artist, date, venue, city, source, lineage, notes), then the tracks, then the render settings. With "Verify each title" on, "Play next unverified" plays the first seconds of each track so you can confirm or fix its title. Pick FLAC or WAV, bit depth and sample rate. The output gets the name you set, `Edit` by default, next to your originals.
-
-Export also writes an info `.txt` in the usual release format, with the tracklist grouped by disc and per-track times.
+1. **Add audio.** Name the project, which becomes the folder `~/Music/AUD_2_SBD/<name>/`. Drop the files on the window, or choose files or a folder. Say what the recording is (audience, soundboard, video), what it was recorded on (cassette, DAT, handheld recorder, phone or video, or not sure), and whether the files are songs, one per file, or parts of one long recording. Import and continue copies your originals into the project folder under their own names and never touches them again. A DVD's VOB parts are read as one stream, so nothing is lost at the 1 GB splits. Video audio is copied losslessly into a `.mka`; the video itself is not copied.
+2. More discs later: on Add audio, "Add more files to this recording (next disc)" puts disc 2 right after disc 1, with no gap and no crossfade. Everything already placed keeps its position, a split goes at the start of the new disc, and its originals go in a `Disc 2/` folder.
+3. **Clean up.** The waveform, Play, Original and Cleaned sit on top and stay there while you work, so you can listen while you adjust. Original plays at the cleaned version's loudness, so louder never sounds better. "Hear only what is removed" plays the cleaned version minus the original, delay-compensated sample for sample. If it has music in it, something is set too hard. The line under it lists what you have changed.
+4. **Fix problems** has a slider and a number box per problem: Crowd noise, Tape hiss, Boomy bass, Muddy mids, Harsh highs, Dull highs and Stereo width. Each starts at 0, which leaves the sound untouched, and each is capped so it cannot hollow out the music. Band cuts act only on the loud moments of that band, measured from your recording, and hiss reduction stays above 4 kHz. Drag a slider, or click its number and type. "Suggest settings" analyzes the recording and sets the sliders; one Undo takes it back.
+5. **EQ** has two modes on one curve. Graphic has 32 bands, 16 Hz to 20 kHz, each with a fader and a number box; neighboring bands blend, so the curve shows what you will hear. Parametric has up to 16 bands, each with a type and a slider and number box for frequency, gain and Q. On its graph, drag a point for frequency and gain, use the wheel over it for Q (Shift for fine steps), double-click to add a band, right-click to turn one off. Flat resets the EQ you are looking at.
+6. **Full chain** has every stage and every knob, with delta listen per stage. A slider whose stage you change there reads "custom" until you move it again.
+7. **Tracks.** Each track starts at a split. "Add split at playhead" (M) adds one, dragging a split on the waveform moves it, and Hear split plays the seconds around it. Type titles in the table, or "Paste track list" (numbers and times at either end of a line are dropped).
+8. **Export.** The show's tags (artist, date, venue, city, source, lineage, notes), then the tracks, then the files. With "Verify each title" on, "Play next unverified" plays the first seconds of each track so you can confirm or fix its title. Pick FLAC or WAV, bit depth and sample rate. The output gets the name you set, `Edit` by default, next to your originals, with an info `.txt` in the usual release format.
 
 ### The chain
 
 Repair stages (rendered once, cached): Channel tools, Speed and pitch, Azimuth, Declip, Declick and dropouts, Hum, Noise reduction, Stem rebalance (AI build only), Dereverb.
 
-Live stages (real time): Rumble filter, Problem bands, Parametric EQ, Reference match, Enhance, De-esser, Crowd tamer, Stereo, Compression, Loudness.
+Live stages (real time): Rumble filter, Problem bands, Graphic EQ, Parametric EQ, Reference match, Enhance, De-esser, Crowd tamer, Stereo, Compression, Loudness.
 
 Loudness defaults to -14 LUFS integrated with a -1 dBTP true peak ceiling. Export measures twice and corrects after the limiter, so the file lands on target.
 
-## Matrix: lining up several sources
+Problem bands sets its thresholds from your recording's own band levels, measured the first time a band is used (or with Measure in Full chain). "Tame loud" at 0 acts on the loudest tenth of the show in that band; raise "Acts past usual level by" to act on less.
 
-A matrix mixes a soundboard with one or more audience recordings (or video audio) of the same show. AUD_2_SBD handles the speed differences and the drift between them.
+## Several recordings of one show
 
-1. File > Create Matrix. Add a slot per source and set its type: SBD, AUD, DAT, Video or Other. Source 1 is the master, and an SBD goes there by default. There is no limit on sources.
-2. Import files into each slot. Each source keeps its originals in its own `Source N` folder.
-3. Line up mode shows track 1 (the timeline, Source 1) over track 2 (the source you are lining up, picked at the top of the panel). Solo 1, Solo 2 and Both pick what you hear; Both plays them together through the current lineup.
-4. Find the same hit in both lanes. Zoom in close. Click it on lane 1 and press 1 (Sync pin track 1). Click it on lane 2 and press 2 (Sync pin track 2). Either order works; a pin waiting for its other half is drawn dashed.
-5. When a pair is complete, track 2's side moves (at most 30 ms) to where the music around it best matches track 1, so a click a few milliseconds off still lands on the hit. The status bar says how far it moved. On the first pin this also finds the speed. Untick "Fine-tune track 2's pin" in the panel to keep pins exactly where you click.
-6. Lane 2 redraws lined up as soon as a pair is complete. Add more pins along the show wherever it drifts: the speed between each pair of pins comes from the pins. Pins that would need more than 5% speed change between them are treated as a cut or tape flip, not drift. Pins that cross each other are flagged.
-7. Mark where songs end with Shift+1 (track 1) and Shift+2 (track 2). These are not sync points, since a source may cut a song early. They draw as guide lines across the timeline, and become the export's split points. A song where a source cut early is flagged in the track list.
-8. Helpers: Auto place makes a first guess from the audio before any pins. Auto drift follows the tape's wobble between your pins and keeps the pins where they are. [ and ] nudge the cursor 1 ms; Shift+[ and Shift+] nudge one sample. Trim drops audio before or after the cursor on track 2 (tuning, tape leader).
-9. Lock the source, then pick the next one. The Mix tab sets how sources combine. Lead takes the master and fills its gaps from the next source with a matched EQ and level. Layer adds an audience source under the master for room sound (default -10 dB, high-passed at 120 Hz, 5 ms later). Crossover takes lows from one source and highs from another. Build matrix renders it.
-10. The timeline runs on the steadiest clock among your sources, which is the one whose speed varies least. A soundboard recorded on a drifting deck does not drag the others around.
-11. Export as usual. Adjusted copies of each source, lined up to the matrix timeline, go to `Adjusted AUD/Source N/` and `Adjusted SBD/Source N/` (video sources count as AUD). Use them in another editor if you want.
+A blend puts a soundboard in front and fills the room and the gaps from an audience recording or a video of the same show. AUD_2_SBD handles the speed differences, the drift and any edits between them.
 
-When the master comes in parts with unknown gaps between them (a video in parts, a tape flip), a later source that plays straight through the gap measures it for you (Mix tab).
+1. On Add audio, add one card per recording with "Add another recording". Recording 1 plays in front. Put the soundboard there.
+2. **Line up**, then "Line up automatically". Each recording is placed against Recording 1, then followed through the whole show. It searches wide first and then narrower, and matches by the shape of the spectrum, which works even on a distant camera mic or a wobbly tape whose waveform never matches the board. It splits the lineup wherever the timing steps and stays stepped: an edit in either recording, or audio lost at a file join. Each cut lands at a blank in the recording that was cut, at a file join, or where the two alignments trade places.
+3. The page shows how much of the show it checked and found holding, a graph of the timing over the show (slow curves are tape speed wander, dashed lines are edits), and a list of edits with Play here.
+4. "Time follows" picks the recording whose clock the finished audio runs on: the video, if the audio goes back on it, or the steadiest recording automatically.
+5. Blend: the fill level under the front, how wide the fill is, and how far it rises where the front goes quiet, such as between songs. Next builds the blend, and Clean up, Tracks and Export work on it.
+6. "Fix by hand" opens the two-lane timeline with sync pins for a stretch the automatic lineup cannot hear: click the same hit on each lane, press 1 and 2, and track 2 redraws lined up. Shift+1 and Shift+2 mark song ends, [ and ] nudge 1 ms, { and } one sample.
+7. Export also writes copies of each recording lined up to the blend's timeline, in `Adjusted AUD/Source N/` and `Adjusted SBD/Source N/`.
 
 ## Stem separation on a GPU
 
@@ -127,11 +121,12 @@ If you pick a branch, or a tag with no release yet, the workflow stops right awa
 ## Limits
 
 - No video playback. Video files are audio sources only.
-- Split markers are manual. There is no automatic song detection.
+- Splits are manual. Automatic song-break detection was tried and left out: on a real show it found about half the breaks and as many false ones, since a band that runs songs together leaves no gap to find.
 - Stem rebalance on CPU is slow: plan on several times the recording's length.
-- A matrix source with long stretches of different material (a tape that cuts away to another song) needs a sync pin by hand at the cut.
+- Line up matches by spectrum shape, which lines up on where the sound's energy lands. On a far camera mic in a big room that can sit a few milliseconds after the direct sound. That is inaudible under a soundboard, but a sync pin by hand can override it.
+- A lineup edit placed by "match" (no blank, no file join nearby) can sit up to a few hundred ms from the real cut. Play it to check.
 
-Now you have an app that takes a rough audience tape, fixes what it can, lines it up with any other sources of the show, and writes a tagged file and info sheet ready to share. Tinker with the chain as you see fit.
+Now you have an app that takes a rough audience tape, fixes what it can, lines it up with any other recordings of the show, and writes a tagged file and info sheet ready to share. Tinker with the chain as you see fit.
 
 ## License
 

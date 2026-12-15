@@ -16,7 +16,7 @@ class AddFilesDialog(QDialog):
         form = QFormLayout()
         self.source = QComboBox()
         for s in project["sources"]:
-            self.source.addItem(f"Source {s['id']} ({s['type']})", s["id"])
+            self.source.addItem(f"Recording {s['id']} ({s['type']})", s["id"])
         self.source.setVisible(bool(project.get("matrix")))
         if project.get("matrix"):
             form.addRow("Add to", self.source)

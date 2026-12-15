@@ -42,6 +42,7 @@ def new_source(source_id, source_type="AUD"):
         "drift": {},
         "pins": [],
         "layer": {"level_db": constants.LAYER_LEVEL_DB, "highpass_hz": constants.LAYER_HIGHPASS_HZ,
+                  "width": constants.LAYER_WIDTH, "rise_db": constants.LAYER_RISE_DB,
                   "delay_ms": constants.LAYER_DELAY_MS},
     }
 

@@ -23,9 +23,19 @@ def copy_original(src, dest_dir):
     Audio files are copied as they are, under their own name. Video files are not copied: the
     audio stream is stream-copied (no re-encode) into a .mka and the video's path is recorded.
     """
-    src = Path(src)
+    from aud_2_sbd.core.import_files import VobSet
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    if isinstance(src, VobSet):
+        # one .mka for the whole title, stream-copied across the joins
+        dest = dest_dir / (src.stem + ".mka")
+        ffmpeg_runner.run(["-i", str(src), "-map", "0:a:0", "-vn", "-c:a", "copy", str(dest)])
+        info = ffmpeg_runner.audio_stream_info(dest)
+        record = {"original": dest.name, "video_path": [str(p.resolve()) for p in src.parts], "kind": "video"}
+        record.update({"sha256": sha256(dest), "sample_rate": info["sample_rate"], "channels": info["channels"],
+                       "duration": info["duration"], "tags": info["tags"]})
+        return record
+    src = Path(src)
     info = ffmpeg_runner.audio_stream_info(src)
     if info["has_video"]:
         dest = dest_dir / (src.stem + ".mka")
