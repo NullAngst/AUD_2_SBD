@@ -17,8 +17,9 @@ def working_path(cache, source_id):
 
 
 def run(ctx, project_folder, project, source_id, paths, mode="join"):
-    """mode: join (one recording) or tracks (each file is a track)."""
-    paths = [Path(p) for p in paths]
+    """mode: join (one recording) or tracks (each file is a track). A DVD title's VOB parts are
+    read as one stream (import_files.VobSet)."""
+    paths = import_files.group_vob_sets(paths)
     src = project_store.source(project, source_id)
     folder = project_store.source_folder(project_folder, project, source_id)
     cache = project_store.cache_dir(project_folder)
@@ -67,7 +68,7 @@ def append(ctx, project_folder, project, source_id, paths, mode="join", disc=Non
     """Add files after the source's existing audio. disc: the disc number for all of them (default:
     the next one). Their originals go to "Disc N/" in the source folder, since rips of different
     discs often reuse names like track01.flac."""
-    paths = [Path(p) for p in paths]
+    paths = import_files.group_vob_sets(paths)
     src = project_store.source(project, source_id)
     if not src["files"]:
         return run(ctx, project_folder, project, source_id, paths, mode)

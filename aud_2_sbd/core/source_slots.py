@@ -2,7 +2,7 @@
 from aud_2_sbd import constants
 from aud_2_sbd.core import project_store
 
-LAYER_DEFAULT_BY_TYPE = {"AUD": True, "SBD": False, "Video": False, "Other": False}
+LAYER_DEFAULT_BY_TYPE = {"AUD": True, "SBD": False, "Video": True, "Other": False}   # camera audio is an audience source
 
 
 def add_slot(project, source_type="AUD"):

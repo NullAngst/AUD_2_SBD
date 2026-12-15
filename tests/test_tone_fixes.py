@@ -93,3 +93,20 @@ def test_suggestions_cap_static_band_changes():
 def test_noise_reduction_defaults_target_hiss():
     v = stage_noise.SPEC.defaults()
     assert v["above_hz"] >= 3000 and v["amount_pct"] <= 50
+
+
+@need_lsp
+def test_graphic_eq_moves_its_band(sr, music):
+    from aud_2_sbd.core import stage_graphic_eq as geq
+    x = music(sr, 6) * 0.3
+    flat = live_chain.build({"rumble": {"enabled": False}, "loudness": {"enabled": False},
+                             "graphic_eq": {"enabled": True}}, sr)
+    assert flat.stages == []          # a flat graphic EQ is not even in the chain
+    settings = {"rumble": {"enabled": False}, "loudness": {"enabled": False},
+                "graphic_eq": {"enabled": True, f"g_{geq.key(1000)}": 6.0}}
+    chain = live_chain.build(settings, sr)
+    y = _run(chain, x)
+    lat = int(round(chain.latency()))
+    gain = _band_db(x[sr:len(x) - lat], y[sr + lat:], sr, 900, 1100)
+    assert 3.0 < gain < 7.0     # LSP's bands overlap so neighbours sum flat: one band alone peaks a bit under its fader
+    assert abs(_band_db(x[sr:len(x) - lat], y[sr + lat:], sr, 100, 200)) < 1.0

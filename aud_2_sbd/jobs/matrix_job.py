@@ -10,9 +10,10 @@ from pathlib import Path
 
 import numpy as np
 
-from aud_2_sbd.core import (matrix_blend, matrix_drift_track, matrix_place, matrix_speed_sweep, matrix_warp,
-                            master_gaps, project_store, source_slots, stage_registry, stage_speed, steady_clock,
-                            working_file)
+from aud_2_sbd import constants
+from aud_2_sbd.core import (dense_align, matrix_blend, matrix_drift_track, matrix_place, matrix_speed_sweep,
+                            matrix_warp, master_gaps, project_store, source_slots, spectral_match, stage_registry,
+                            stage_speed, steady_clock, working_file)
 from aud_2_sbd.jobs import repair_job
 
 HOP = matrix_speed_sweep.HOP
@@ -148,35 +149,75 @@ def reference_audio(ctx, project_folder, project, app_settings, total):
 
 
 def track(ctx, project_folder, project, source_id, app_settings):
+    """Dense alignment of a placed source (core/dense_align.py): follows drift inside files, finds
+    edits and audio lost at file joins, and splits the source's runs there."""
     sr = project["sample_rate"]
     src = project_store.source(project, source_id)
     if not src.get("runs"):
         raise ValueError("Place this source first.")
     total = _timeline_total(project)
     ctx.status("Rendering the reference")
-    ref, ref_cov = reference_audio(ctx, project_folder, project, app_settings, total)
-    ctx.status(f"Rendering Source {source_id} on the timeline")
+    ref, _ = reference_audio(ctx, project_folder, project, app_settings, total)
+    ctx.status(f"Reading Source {source_id}")
     audio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
-    cache = project_store.cache_dir(project_folder)
-    mov, mov_w = matrix_warp.render(audio, src["runs"], sr, cache / f"warp_track_s{source_id}.npy", total)
-    cov = (np.load(mov_w, mmap_mode="r")[:, 0] > 0.5) & ref_cov
-    ctx.status("Following drift")
-    times, offs, scores = matrix_drift_track.track(ref, mov, cov, sr, progress=ctx.sub(0.5, 0.5))
-    t, o, conf = matrix_drift_track.smooth(times, offs, scores)
-    jumps = matrix_drift_track.find_jumps(t, o)
-    src["runs_tracked"] = matrix_drift_track.apply_to_runs(src["runs"], t, o, pins=src.get("pins", []))
-    step = max(1, len(times) // 4000)
-    src["drift"] = {
-        "times": times[::step].round(3).tolist(), "offsets_ms": (offs[::step] * 1000).round(2).tolist(),
-        "scores": scores[::step].round(3).tolist(), "smooth_times": t[::step].round(3).tolist(),
-        "smooth_ms": (o[::step] * 1000).round(2).tolist(), "confident_pct": round(conf * 100, 1),
-        "std_ms": round(float(np.std(o) * 1000), 2) if len(o) else None,
-        "range_ms": [round(float(o.min() * 1000), 1), round(float(o.max() * 1000), 1)] if len(o) else None,
-        "jumps_s": jumps,
-    }
+    ref8 = spectral_match.to_rate_chunked(ref, sr)
+    mov8 = spectral_match.to_rate_chunked(audio, sr, scale=_speed_ratio(src))
+    lengths = file_lengths_s(project, src)
+    starts = np.concatenate([[0.0], np.cumsum(lengths)[:-1]])
+    ctx.status("Lining up across the whole show")
+    segs, spans, cuts, rows = dense_align.align(ref8, mov8, src["runs"], mov_joins=starts[1:].tolist(),
+                                                progress=ctx.sub(0.2, 0.8))
+    runs = dense_align.to_runs(segs, spans, starts, lengths)
+    src["runs_tracked"] = matrix_drift_track.apply_to_runs(runs, [], [], pins=src.get("pins", []))
+    src["drift"] = drift_report(src["runs"], segs, spans, cuts, rows, starts)
     project_store.save(project_folder, project)
     ctx.progress(1.0)
     return src["drift"]
+
+
+def drift_report(place_runs, segs, spans, cuts, rows, file_starts):
+    """What the drift graph and the edit list show: each window's offset from the placement, the
+    final map's offset, and the edits and join losses found."""
+    def placed(t):
+        for r in place_runs:
+            if r["knots_t"][0] <= t <= r["knots_t"][-1]:
+                return float(np.interp(t, r["knots_t"], r["knots_v"]))
+        return np.nan
+
+    good = rows[rows[:, 2] >= dense_align.MIN_QUALITY] if len(rows) else rows
+    step = max(1, len(good) // 4000)
+    times = good[::step, 1]
+    offs = np.array([u - placed(t) for t, u, _ in good[::step]])
+    st, so = [], []
+    for (t, u), (lo, hi) in zip(segs, spans):
+        k = (t >= lo) & (t <= hi)
+        st += list(u[k])
+        so += [uu - placed(tt) for tt, uu in zip(t[k], u[k])]
+    so_ms = np.array(so) * 1000
+    edits = []
+    for i, c in enumerate(cuts):
+        t_seg, u_seg = segs[i]
+        if c["kind"] == "source":
+            at_t, at_u = c["at"], float(dense_align.extend(t_seg, u_seg, c["at"]))
+        else:
+            at_u, at_t = c["at"], float(dense_align.inverse(t_seg, u_seg, c["at"]))
+        near_join = any(abs(at_t - j) < 0.5 for j in file_starts[1:])
+        kind = "join" if near_join and c["skipped"] <= constants.JOIN_GAP_MAX_S else "edit"
+        edits.append({"kind": kind, "side": "this source" if c["kind"] == "source" else "the timeline",
+                      "source_s": round(at_t, 3), "timeline_s": round(at_u, 3),
+                      "missing_s": round(c["skipped"], 3), "placed_by": c["how"]})
+    fin = np.isfinite(offs)
+    return {
+        "method": "spectral",
+        "times": np.round(times[fin], 3).tolist(), "offsets_ms": np.round(offs[fin] * 1000, 2).tolist(),
+        "scores": [1.0] * int(fin.sum()),
+        "smooth_times": np.round(st, 3).tolist(), "smooth_ms": np.round(so_ms, 2).tolist(),
+        "confident_pct": round(dense_align.confidence(rows, segs, spans) * 100, 1),
+        "std_ms": None, "range_ms": [round(float(np.nanmin(so_ms)), 1), round(float(np.nanmax(so_ms)), 1)]
+        if len(so_ms) else None,
+        "jumps_s": [e["timeline_s"] for e in edits],
+        "edits": edits,
+    }
 
 
 def confirm(project_folder, project, source_id):
