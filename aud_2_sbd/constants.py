@@ -2,7 +2,7 @@
 from pathlib import Path
 
 APP_NAME = "AUD_2_SBD"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 REPO_URL = "https://github.com/NullAngst/AUD_2_SBD"
 
 # Where things live on disk
@@ -144,11 +144,22 @@ SPECTRAL_NPERSEG = 512
 SPECTRAL_BAND_HZ = (250.0, 3500.0)
 SPECTRAL_LEVEL_FRAMES = 401     # 2 s: the slow level taken out of each band
 SPECTRAL_MIN_QUALITY = 1.8      # peak over the best other peak; under this a window does not count
+GAP_SCAN_WINDOW_S = 6.0         # Source 1 file gaps: windows of the follower matched near each join
+GAP_SCAN_HOP_S = 2.0
+GAP_SCAN_SEARCH_S = 4.0         # around a confident placement
+GAP_SCAN_WIDE_S = 150.0         # around a doubtful one (a file that holds audio Source 1 never had)
+GAP_SCAN_LOOK_S = 25.0          # how much of Source 1 either side of a join the fits use
+GAP_SCAN_MIN_QUALITY = 1.5
+GAP_SCAN_MIN_S = 0.5            # smaller than this is a join with nothing missing
+PLACE_SURE_SCORE = 0.15         # a file placement this clear (and PLACE_SURE_RATIO over its runner-up) is trusted
+PLACE_SURE_RATIO = 2.5
 TRACK_SPECTRAL_BELOW = 0.5      # drift tracking switches to spectral matching when GCC-PHAT locks less than this
 TRACK_SPECTRAL_WINDOW_S = 6.0
 TRACK_SPECTRAL_HOP_S = 1.0
 TRACK_SPECTRAL_SEARCH_S = 0.3
-EDIT_MIN_STEP_S = 0.08          # an offset step this big that holds is an edit
+EDIT_MIN_STEP_S = 0.25          # an offset step this big that holds is an edit. Real tape edits run to
+                                # seconds; smaller steps away from a file join were wobble or loose
+                                # matches in noise, which the smoothing follows instead
 JOIN_STEP_S = 0.015             # next to a file join, a step this big is audio lost at the join
 EDIT_CONFIRM_POINTS = 3         # windows after a step that must agree before it counts
 JOIN_GAP_MAX_S = 0.5            # a step this small, right at a Source 1 file join, is time lost at the join

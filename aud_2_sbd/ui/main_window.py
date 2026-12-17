@@ -22,7 +22,7 @@ from aud_2_sbd.core import (analyze_bands, app_settings, demucs_external, eq_res
                             working_file)
 from aud_2_sbd.core.undo_history import UndoHistory
 from aud_2_sbd.jobs import analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine
-from aud_2_sbd.jobs import repair_job
+from aud_2_sbd.jobs import repair_job, template_job
 from aud_2_sbd.ui import themes
 from aud_2_sbd.ui.add_files_dialog import AddFilesDialog
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
@@ -212,6 +212,8 @@ class MainWindow(QMainWindow):
         for label, fn, key in (("New project", self.new_project, "Ctrl+N"), ("Open project...", self.open_project, "Ctrl+O"),
                                ("Add files to a recording (next disc)...", self.add_files, "Ctrl+Shift+I"),
                                ("Export...", lambda: self._go(EXPORT), "Ctrl+E"),
+                               ("Apply template...", self.apply_template, None),
+                               ("Export template...", self.export_template, None),
                                ("Save preset...", self.save_preset, None)):
             a = QAction(label, self)
             if key:
@@ -488,6 +490,54 @@ class MainWindow(QMainWindow):
         self._after_open()
         self._go(CLEANUP if not self._multi() or matrix_job.output_path(self.project) else LINEUP)
 
+    # ------------------------------------------------------------------ templates
+    def export_template(self):
+        if not self.project:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Save the template in", str(self.folder))
+        if not folder:
+            return
+        path = template_job.export(self.folder, self.project, folder)
+        self.status_label.setText(f"Template saved: {path}")
+
+    def apply_template(self):
+        """Load the recordings first (same order as the template's), then apply."""
+        if not self.project:
+            QMessageBox.information(self, constants.APP_NAME, "Start a project and add its recordings first, in "
+                                    "the same order as the template's, then apply the template.")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Apply template", str(self.folder),
+                                              "AUD_2_SBD templates (*.json)")
+        if not path:
+            return
+        try:
+            template, problems, notes = template_job.preview(path, self.project)
+        except (ValueError, OSError) as e:
+            QMessageBox.warning(self, constants.APP_NAME, str(e))
+            return
+        if problems:
+            QMessageBox.warning(self, constants.APP_NAME, "This template does not fit the project:\n\n"
+                                + "\n".join(problems))
+            return
+        msg = f"Apply \"{template.get('title', '')}\"? It replaces the lineup, cleanup, track marks, tags " \
+              f"and export settings of this project."
+        if notes:
+            msg += "\n\n" + "\n".join(notes)
+        if QMessageBox.question(self, constants.APP_NAME, msg) != QMessageBox.StandardButton.Yes:
+            return
+        folder, project, settings = self.folder, self.project, self.settings
+        self.run_job("template", lambda ctx: template_job.apply(ctx, folder, project, template, settings),
+                     "Applying the template", self._done_template)
+
+    def _done_template(self, out):
+        project_store.save(self.folder, self.project)
+        self._after_open()
+        self.lineup_page.set_project(self.project, bool(out.get("output")))
+        self._refresh_steps()
+        n = len(out.get("rechecked") or [])
+        self.status_label.setText("Template applied" + (f"; {n} recording(s) lined up again" if n else "") + ".")
+        self._go(CLEANUP)
+
     def _rebuild_working(self, ctx, ids):
         for sid in ids:
             src = project_store.source(self.project, sid)
@@ -643,7 +693,7 @@ class MainWindow(QMainWindow):
                                             on_status=ctx.status)
                 sub._cancel = ctx._cancel
                 ctx.status(f"Placing Recording {src['id']}")
-                matrix_job.place(sub, folder, project, src["id"], settings)
+                matrix_job.place_with_gaps(sub, folder, project, src["id"], settings)
                 lineup_job.auto_drift(sub, folder, project, src["id"], settings)
                 matrix_job.confirm(folder, project, src["id"])
             ctx.status("Building the blend")

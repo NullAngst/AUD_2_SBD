@@ -16,14 +16,14 @@ def k_weighting_sos(sr):
     return np.vstack([signal.tf2sos(f.b, f.a) for f in meter._filters.values()])
 
 
-def block_powers(x, sr, chunk=1 << 21):
-    """Mean-square K-weighted power of 400 ms blocks every 100 ms, summed over channels.
+def block_powers(x, sr, chunk=1 << 21, block_s=BLOCK_S):
+    """Mean-square K-weighted power of block_s blocks (400 ms by default) every 100 ms, summed over channels.
 
     Works from 100 ms sub-block sums carried across chunks, so memory stays flat for any length.
     """
     sos = k_weighting_sos(sr)
     step = int(STEP_S * sr)
-    per_block = int(round(BLOCK_S / STEP_S))
+    per_block = int(round(block_s / STEP_S))
     frames, channels = x.shape
     subs_all = None
     for c in range(channels):
@@ -59,6 +59,23 @@ def integrated_from_powers(z):
 
 def integrated_lufs(x, sr):
     return integrated_from_powers(block_powers(x, sr))
+
+
+def loudness_range(x, sr):
+    """EBU R128 loudness range (LRA) in LU: the spread of 3 s short-term loudness between its 10th
+    and 95th percentiles, gated at -70 LUFS and 20 LU under the gated mean."""
+    z = block_powers(x, sr, block_s=3.0)
+    if len(z) == 0:
+        return float("nan")
+    lk = -0.691 + 10 * np.log10(z + 1e-20)
+    z1 = z[lk > -70]
+    if len(z1) == 0:
+        return float("nan")
+    rel = -0.691 + 10 * np.log10(z1.mean()) - 20
+    l2 = lk[(lk > -70) & (lk > rel)]
+    if len(l2) < 2:
+        return 0.0
+    return float(np.percentile(l2, 95) - np.percentile(l2, 10))
 
 
 def true_peak_db(x, chunk_s=30.0, sr=48000):

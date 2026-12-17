@@ -19,14 +19,6 @@ def tone(path, seconds, hz):
     return path
 
 
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    from aud_2_sbd import constants
-    monkeypatch.setattr(constants, "PROJECTS_ROOT", tmp_path / "projects")
-    monkeypatch.setattr(constants, "CACHE_ROOT", tmp_path / "cache")
-    return tmp_path
-
-
 def test_cd2_as_tracks_goes_after_cd1(home):
     (home / "cd1").mkdir()
     (home / "cd2").mkdir()

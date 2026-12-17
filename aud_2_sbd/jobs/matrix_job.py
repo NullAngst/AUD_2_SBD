@@ -234,23 +234,44 @@ def confirm(project_folder, project, source_id):
     project_store.save(project_folder, project)
 
 
-def measure_master_gaps(ctx, project_folder, project, app_settings):
-    """Gaps between master files, measured by the first later source that plays through each one."""
-    sr = project["sample_rate"]
+def measure_master_gaps(ctx, project_folder, project, source_id, app_settings):
+    """Gaps between Source 1's files, measured by a placed later source that plays through them
+    (core/master_gaps.py). Run with no gaps set and the source placed; stores the gaps and
+    returns them (None where the source could not tell)."""
     master = project["sources"][0]
-    if len(master["files"]) < 2 or len(project["sources"]) < 2:
+    src = project_store.source(project, source_id)
+    if len(master["files"]) < 2 or not src.get("placements"):
         return []
+    sr = project["sample_rate"]
+    ctx.status("Checking Source 1's file joins for missing audio")
     maudio, _ = source_audio(ctx, project_folder, project, master["id"], app_settings)
-    menvs = file_envelopes(maudio, file_lengths_s(project, master), sr)
-    fenvs = []
-    for src in project["sources"][1:]:
-        faudio, _ = source_audio(ctx, project_folder, project, src["id"], app_settings)
-        fenvs += file_envelopes(faudio, file_lengths_s(project, src), sr)
-    gaps = master_gaps.measure_all(menvs, file_lengths_s(project, master), fenvs)
-    project["matrix_settings"]["master_gaps"] = [g if g is not None else 0.0 for g in gaps]
-    project["matrix_settings"]["master_gaps_measured"] = [g is not None for g in gaps]
+    faudio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
+    m8 = spectral_match.to_rate_chunked(maudio, sr, scale=_speed_ratio(master))
+    f8 = spectral_match.to_rate_chunked(faudio, sr, scale=_speed_ratio(src))
+    gaps = master_gaps.measure_dense(m8, file_lengths_s(project, master), f8, file_lengths_s(project, src),
+                                     src["placements"])
+    ms = project["matrix_settings"]
+    ms["master_gaps"] = [g or 0.0 for g in gaps]
+    ms["master_gaps_measured"] = [g is not None for g in gaps]
+    ms["master_gaps_by"] = source_id
     project_store.save(project_folder, project)
     return gaps
+
+
+def place_with_gaps(ctx, project_folder, project, source_id, app_settings):
+    """Place a source. The first source after Source 1 also measures Source 1's file gaps (a power
+    cut, a tape flip) and places again on the corrected timeline, so audio only it has gets room.
+    Gaps set by hand or by a template are kept."""
+    ms = project["matrix_settings"]
+    first = source_id == project["sources"][1]["id"]
+    if not first or ms.get("master_gaps_locked") or len(project["sources"][0]["files"]) < 2:
+        return place(ctx, project_folder, project, source_id, app_settings)
+    ms["master_gaps"] = []
+    place(ctx, project_folder, project, source_id, app_settings)
+    gaps = measure_master_gaps(ctx, project_folder, project, source_id, app_settings)
+    if any(g for g in gaps):
+        place(ctx, project_folder, project, source_id, app_settings)
+    return project_store.source(project, source_id)["placements"]
 
 
 def build(ctx, project_folder, project, app_settings):

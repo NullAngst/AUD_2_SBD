@@ -15,7 +15,7 @@ from aud_2_sbd.ui.time_text import clock
 
 FIELDS = (("artist", "Artist"), ("date", "Date"), ("venue", "Venue"), ("location", "City, state/country"),
           ("album", "Album / event"), ("source", "Source"), ("lineage", "Lineage"), ("taper", "Taper"),
-          ("transfer", "Transfer"))
+          ("transfer", "Transfer"), ("format", "Format (report)"))
 VERIFY_SECONDS = 8.0
 
 
@@ -49,7 +49,7 @@ class ExportPage(QWidget):
         self.form.play_from.connect(self.play_from)
         self.form.stop_playback.connect(self.stop_playback)
         self.scroll.setWidget(self.form)
-        self.where.setText(f"Saves to {folder}, with a copy of the originals and an info .txt." if folder else "")
+        self.where.setText(f"Saves to {folder}, with a copy of the originals, a report .txt and SHA-256 sums." if folder else "")
         n = len(self.form.rows) or 1
         self.label = f"Export {n} track{'s' if n > 1 else ''}" if self.form.rows else "Export the show"
 
@@ -79,18 +79,19 @@ class ExportForm(QWidget):
             self.edits[key] = e
         self.edits["date"].setPlaceholderText("1999-07-04")
         self.edits["lineage"].setPlaceholderText("AUD master cassette > deck > capture > FLAC")
+        self.edits["format"].setPlaceholderText("2CD (blank: the file format)")
         self.notes = QPlainTextEdit(tags.get("notes", ""))
         self.notes.setPlaceholderText("Notes paragraph for the info file")
         self.notes.setMaximumHeight(70)
-        grid.addWidget(QLabel("Notes"), 6, 0)
-        grid.addWidget(self.notes, 7, 0, 1, 3)
+        grid.addWidget(QLabel("Notes"), 8, 0)
+        grid.addWidget(self.notes, 9, 0, 1, 3)
         info = project.get("info", {})
-        self.auto_lineage = QCheckBox("Add the source and lineage line to Notes")
+        self.auto_lineage = QCheckBox("End the Lineage line with the sources and this app")
         self.auto_lineage.setChecked(info.get("auto_lineage", True))
-        self.auto_stages = QCheckBox("Add a summary of the stages used to Notes")
+        self.auto_stages = QCheckBox("List the matrix, lineup and cleanup settings in Notes")
         self.auto_stages.setChecked(info.get("auto_stages", True))
-        grid.addWidget(self.auto_lineage, 8, 0, 1, 3)
-        grid.addWidget(self.auto_stages, 9, 0, 1, 3)
+        grid.addWidget(self.auto_lineage, 10, 0, 1, 3)
+        grid.addWidget(self.auto_stages, 11, 0, 1, 3)
         lay.addWidget(show)
 
         tracks = QGroupBox("Tracks")
@@ -146,6 +147,11 @@ class ExportForm(QWidget):
         self.depth = QComboBox()
         self.fmt.currentTextChanged.connect(self._depths)
         self._depths("FLAC")
+        pref = project.get("template_export") or (project.get("exports") or [{}])[-1]
+        if pref.get("format") in constants.EXPORT_FORMATS:
+            self.fmt.setCurrentText(pref["format"])
+        if self.depth.findData(pref.get("depth")) >= 0:
+            self.depth.setCurrentIndex(self.depth.findData(pref.get("depth")))
         form.addRow("Format", self.fmt)
         form.addRow("Bit depth", self.depth)
         self.rate = QComboBox()
@@ -157,7 +163,7 @@ class ExportForm(QWidget):
         form.addRow("Sample rate", self.rate)
         self.full = QCheckBox("Full-show file")
         self.full.setChecked(True)
-        self.info = QCheckBox("Info .txt from the release template")
+        self.info = QCheckBox("Report .txt: per track SHA-256, loudness and true peak, every file read back and checked")
         self.info.setChecked(True)
         self.adjusted = QCheckBox("Adjusted source copies (matrix)")
         self.adjusted.setChecked(True)

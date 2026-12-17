@@ -1,5 +1,17 @@
 # Changes
 
+2026.12.16 - Backend overhaul / UX overhaul
+
+* Line up measures Source 1's file gaps: windows of the second recording are matched around each join of Source 1's files, a line is fitted on each side, and the difference is the audio Source 1 is missing there (core/master_gaps.py). The timeline makes room and the second recording fills it. The Line up page lists each gap
+* Edits away from a file join must be a quarter second or more, have solid matches on both sides (relative to the pass), and not be explained by one smooth curve with a believable tape-speed change; every cut is re-tested on the finest pass and merged away if it no longer steps. Cuts at the source's own file joins stay
+* Export writes a report laid out like the release template: per track SHA-256, which recordings play in it, loudness (LUFS and LRA) and true peak before and after the chain; Notes list the matrix, lineup, gaps, chain, leveling, output and verification
+* Every exported file is read back in full and compared with the render (within dither); export stops with an error if one does not match. SHA-256 sums go in <name>.sha256
+* Export page: Format field for the report, reworded report options, format and bit depth taken from the last export or the template
+* Templates: File > Export template... writes <project title>-<unix time>.json with the recordings, lineup maps, gaps, blend, chain, splits and titles, tags and export settings; File > Apply template... checks it against the loaded recordings, applies it, lines up again any recording whose file lengths differ, and builds the blend
+* Version 1.2.0
+
+Reasons for changes: on a soundboard missing 4:29 at a power cut, the automatic lineup never measured the gap between its files, so the audience recording that kept rolling had nowhere to go and that part of the show would have been dropped. Measured now to within 15 ms of a hand alignment. On the same show the lineup put three false edits (61, 140 and 185 ms) into a song and its feedback jam, where the tape speed wobbled and the matches were loose; it now finds only the real one, and on the soundboard against VHS video pair it still finds both edits and all four join losses at the same accuracy (median 3.0 ms, 90% within 7.2 ms). The old info file had no checksums and nothing on what was done per track; the Runout report showed the format wanted. Templates let a blend built on MP3s be redone on the lossless files.
+
 2026.12.14 - UX overhaul / Backend overhaul
 
 * The window is rebuilt as five steps (Add audio, Line up, Clean up, Tracks, Export) with Back and Next; Line up is skipped for one recording
