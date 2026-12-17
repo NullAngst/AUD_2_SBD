@@ -34,3 +34,12 @@ def music_like(sr, seconds, seed=0):
 @pytest.fixture
 def music():
     return music_like
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """Projects and cache in a temporary folder."""
+    from aud_2_sbd import constants
+    monkeypatch.setattr(constants, "PROJECTS_ROOT", tmp_path / "projects")
+    monkeypatch.setattr(constants, "CACHE_ROOT", tmp_path / "cache")
+    return tmp_path

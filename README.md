@@ -61,12 +61,22 @@ Problem bands sets its thresholds from your recording's own band levels, measure
 A blend puts a soundboard in front and fills the room and the gaps from an audience recording or a video of the same show. AUD_2_SBD handles the speed differences, the drift and any edits between them.
 
 1. On Add audio, add one card per recording with "Add another recording". Recording 1 plays in front. Put the soundboard there.
-2. **Line up**, then "Line up automatically". Each recording is placed against Recording 1, then followed through the whole show. It searches wide first and then narrower, and matches by the shape of the spectrum, which works even on a distant camera mic or a wobbly tape whose waveform never matches the board. It splits the lineup wherever the timing steps and stays stepped: an edit in either recording, or audio lost at a file join. Each cut lands at a blank in the recording that was cut, at a file join, or where the two alignments trade places.
+2. **Line up**, then "Line up automatically". Each recording is placed against Recording 1, then followed through the whole show. If Recording 1 comes in several files, the second recording first checks every join between them for audio Recording 1 never had (a power cut, a tape flip) and makes room for it, so that stretch plays from the second recording instead of being dropped. The edit list shows each gap found. It searches wide first and then narrower, and matches by the shape of the spectrum, which works even on a distant camera mic or a wobbly tape whose waveform never matches the board. It splits the lineup wherever the timing steps and stays stepped: an edit in either recording (a quarter second or more, with solid matches on both sides, and a step no smooth tape-speed change could make), or audio lost at a file join. Each cut lands at a blank in the recording that was cut, at a file join, or where the two alignments trade places.
 3. The page shows how much of the show it checked and found holding, a graph of the timing over the show (slow curves are tape speed wander, dashed lines are edits), and a list of edits with Play here.
 4. "Time follows" picks the recording whose clock the finished audio runs on: the video, if the audio goes back on it, or the steadiest recording automatically.
 5. Blend: the fill level under the front, how wide the fill is, and how far it rises where the front goes quiet, such as between songs. Next builds the blend, and Clean up, Tracks and Export work on it.
 6. "Fix by hand" opens the two-lane timeline with sync pins for a stretch the automatic lineup cannot hear: click the same hit on each lane, press 1 and 2, and track 2 redraws lined up. Shift+1 and Shift+2 mark song ends, [ and ] nudge 1 ms, { and } one sample.
 7. Export also writes copies of each recording lined up to the blend's timeline, in `Adjusted AUD/Source N/` and `Adjusted SBD/Source N/`.
+
+## Templates
+
+A template is everything done to a project, without the audio: which recording is which, the lineup (with any gaps and edits), the blend settings, the cleanup chain, track splits and titles, tags and export settings. Say you sent someone MP3s of a show and they built the blend: they can send back a template, and you redo it on your lossless files.
+
+1. Start a project and add the recordings in the same order as the template's (Recording 1 first), with the same files.
+2. File > Apply template... and pick the `.json` file. It checks that the recordings have the same number of files at about the same lengths, and refuses if not.
+3. It sets everything, lines up again any recording whose files differ in length from the template's by more than 2 ms (an MP3 and its lossless source can differ by a few samples), builds the blend and opens Clean up. Then Export as usual.
+
+File > Export template... writes the open project's template as `<project title>-<unix time>.json` in the folder you pick. Lineup points are stored against each file ("file 3, 41.2 s in"), so files that only differ in length at their ends still line up exactly.
 
 ## Stem separation on a GPU
 
@@ -79,7 +89,10 @@ The AI build runs Demucs on the CPU. If you have a GPU and your own Demucs insta
   project.json         settings, chain, markers, tags
   <your original files, names unchanged>
   Edit.flac            the output (your name, FLAC or WAV)
-  Edit.txt             info file
+  Edit/                one file per track, if you split
+  Edit.txt             report: per track SHA-256, recordings, loudness and true peak before and after,
+                       and in Notes the matrix, lineup, chain, leveling and output settings
+  Edit.sha256          SHA-256 of every audio file written (check with sha256sum -c Edit.sha256)
   Source 2/ ...        matrix only: originals of the other sources
   Adjusted AUD/ ...    matrix only: lined up copies
   Adjusted SBD/ ...
@@ -125,8 +138,11 @@ If you pick a branch, or a tag with no release yet, the workflow stops right awa
 - Stem rebalance on CPU is slow: plan on several times the recording's length.
 - Line up matches by spectrum shape, which lines up on where the sound's energy lands. On a far camera mic in a big room that can sit a few milliseconds after the direct sound. That is inaudible under a soundboard, but a sync pin by hand can override it.
 - A lineup edit placed by "match" (no blank, no file join nearby) can sit up to a few hundred ms from the real cut. Play it to check.
+- An edit under a quarter second away from a file join is not split: the lineup follows it smoothly instead, so for a couple of seconds around it the fill can sit a little off. Real tape edits run to seconds.
+- In a feedback or noise jam the matches are loose; the lineup bridges it with a smooth curve, which can be tens of ms off under the noise.
+- Source 1's file gaps are measured by the first recording after it. If that recording does not play through a join, the join is treated as having nothing missing.
 
-Now you have an app that takes a rough audience tape, fixes what it can, lines it up with any other recordings of the show, and writes a tagged file and info sheet ready to share. Tinker with the chain as you see fit.
+Now you have an app that takes a rough audience tape, fixes what it can, lines it up with any other recordings of the show, and writes tagged files, a report and checksums, every file read back and checked, ready to share. Tinker with the chain as you see fit.
 
 ## License
 

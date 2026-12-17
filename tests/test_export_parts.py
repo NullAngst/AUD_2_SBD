@@ -8,13 +8,24 @@ from aud_2_sbd.core import export_dither, info_txt, split_markers, tag_writer
 def test_info_txt_follows_template():
     text = info_txt.render({"artist": "Band", "album": "Live", "notes": "Good tape."},
                            [{"venue": "Hall", "city": "Town", "region": "ST", "date": "June 1, 2000",
-                             "tracks": [("Song One", 233), ("Song Two", 75)]}], "Digital, FLAC 16-bit / 44.1 kHz")
+                             "tracks": [{"title": "Song One", "seconds": 233, "sha256": "ab" * 32,
+                                         "lufs_in": -24.0, "lufs_out": -18.5, "lra": 6.2, "tp_in": -6.0,
+                                         "tp_out": -1.0, "sources": "SBD 100%, AUD 80%"},
+                                        {"title": "Song Two", "seconds": 75}]}],
+                           "Digital, FLAC 16-bit / 44.1 kHz", "AUD tape -> AUD_2_SBD -> FLAC 16-bit / 44.1 kHz",
+                           ["Output: FLAC, 16-bit, 44.1 kHz, TPDF dither"])
     lines = text.splitlines()
     assert lines[0] == "=" * 70
     assert lines[4] == "Artist...............: Band"
-    assert "Runtime..............: Disc 1 (05:08), Total (00:05:08)" in text
+    assert "Lineage..............: AUD tape -> AUD_2_SBD -> FLAC 16-bit / 44.1 kHz" in text
+    assert "Runtime..............: 00:05:08" in text
     assert "Disc 1: Hall, Town, ST, June 1, 2000" in text
-    assert "01. Song One (3:53)" in text and "02. Song Two (1:15)" in text
+    assert "01. Song One - 3:53" in text and "02. Song Two - 1:15" in text
+    assert "  SHA256: " + "ab" * 32 in text
+    assert "  Loudness: -24.0 LUFS -> -18.5 LUFS (gain +5.5 dB), LRA 6.2 LU" in text
+    assert "  True peak: -6.00 dBTP -> -1.00 dBTP" in text
+    assert "  Sources: SBD 100%, AUD 80%" in text
+    assert text.index("Notes") > text.index("Tracklisting") and "Good tape." in text
 
 
 def test_split_segments():

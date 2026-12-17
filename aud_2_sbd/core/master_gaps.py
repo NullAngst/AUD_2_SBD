@@ -1,10 +1,19 @@
-"""Measure the gaps between master files (video parts, tape flips) from a later source.
+"""Measure the gaps between master files (video parts, tape flips, a power cut) from a later source.
 
 When Source 1 comes in parts, the time between part A's end and part B's start is unknown.
-A later source that plays straight through the gap knows it: place that source's file
-against A and against B separately, and the two fits put B's start on A's clock.
+A later source that plays straight through the gap knows it. measure_dense does this with
+spectrum matching (core/spectral_match.py): windows of the follower are matched against
+Source 1 just before and just after each join, a line is fitted on each side, and the two lines
+say where on the follower's clock A ends and B starts. The difference, on Source 1's clock, is
+the gap. Tested on a soundboard missing 4:29 at a power cut, against an audience recording that
+kept rolling: measured to within a few ms of a hand alignment.
+
+measure_gap is the older envelope method, which needs one follower file to cover both sides.
 """
-from aud_2_sbd.core import matrix_speed_sweep
+import numpy as np
+
+from aud_2_sbd import constants
+from aud_2_sbd.core import matrix_speed_sweep, spectral_match
 
 HOP = matrix_speed_sweep.HOP
 GAP_WINDOW_S = 5.0      # the follower only overlaps each master part partly, so full 20 s windows rarely fit
@@ -55,3 +64,88 @@ def measure_all(master_envs, master_lengths, follower_envs):
                 break
         gaps.append(found)
     return gaps
+
+
+def _confident(p):
+    return p["score"] >= constants.PLACE_SURE_SCORE and p["score"] >= constants.PLACE_SURE_RATIO * p["next_best"]
+
+
+def scan_rows(master8, follower8, follower_starts, placements, joins_u):
+    """(follower t, master u, quality) for follower windows that land near a Source 1 join.
+    Times in seconds; follower t is on the joined follower's clock, master u on Source 1's joined
+    clock with no gaps. placements: matrix_place.place_files output on that gap-free timeline."""
+    sr = spectral_match.SR
+    w, hop = constants.GAP_SCAN_WINDOW_S, constants.GAP_SCAN_HOP_S
+    look = constants.GAP_SCAN_LOOK_S
+    joins_u = np.asarray(joins_u, dtype=float)
+    rows = []
+    for p in placements:
+        f = p["index"]
+        a0, a1 = follower_starts[f], follower_starts[f + 1]
+        speed = p["speed"]
+        search = constants.GAP_SCAN_SEARCH_S if _confident(p) else constants.GAP_SCAN_WIDE_S
+        t = a0 + 0.5
+        while t + w / speed < a1 - 0.5:
+            pred = p["start"] + (t - a0) * speed
+            if np.min(np.abs(joins_u - pred)) <= look + search + w:
+                seg = follower8[int(t * sr):int((t + w / speed) * sr) + 8]
+                mov = np.interp(np.arange(int(w * sr)) / speed, np.arange(len(seg)), seg).astype(np.float32)
+                lo = max(0.0, pred - search)
+                hi = min(len(master8) / sr, pred + w + search)
+                ref = master8[int(lo * sr):int(hi * sr)]
+                if len(ref) > len(mov) + 16 and np.std(mov) > 1e-4 and np.std(ref) > 1e-4:
+                    lag, q = spectral_match.match(ref, mov, 0.0)
+                    rows.append((t, lo + lag, q))
+            t += hop
+    return np.array(rows) if rows else np.zeros((0, 3))
+
+
+def _line(rows, speed):
+    """Line u = c + s * t through the largest group of points that agree with each other at the
+    follower's speed, or None. Wrong matches (a song that restarts matches its first try too) do
+    not join the group, so they cannot pull the fit."""
+    if len(rows) < 4:
+        return None
+    best = None
+    for t0, u0, _ in rows:
+        agree = np.abs(rows[:, 1] - u0 - speed * (rows[:, 0] - t0)) < 0.05
+        if best is None or agree.sum() > best.sum():
+            best = agree
+    pts = rows[best]
+    if len(pts) < 4:
+        return None
+    fit = np.polyfit(pts[:, 0], pts[:, 1], 1)
+    if np.std(pts[:, 1] - np.polyval(fit, pts[:, 0])) > 0.02 or abs(fit[0] / speed - 1) > 0.01:
+        return None
+    return fit
+
+
+def gap_at(rows, b, speed):
+    """Gap in seconds of Source 1 at its join b, 0.0 if nothing is missing, None if unknown."""
+    w, look = constants.GAP_SCAN_WINDOW_S, constants.GAP_SCAN_LOOK_S
+    good = rows[rows[:, 2] >= constants.GAP_SCAN_MIN_QUALITY] if len(rows) else rows
+    if not len(good):
+        return None
+    left = good[(good[:, 1] + w <= b - 0.2) & (good[:, 1] >= b - look - w)]
+    right = good[(good[:, 1] >= b + 0.2) & (good[:, 1] <= b + look)]
+    fl, fr = _line(left, speed), _line(right, speed)
+    if fl is None or fr is None:
+        return None
+    a_end = (b - fl[1]) / fl[0]
+    a_start = (b - fr[1]) / fr[0]
+    gap = (a_start - a_end) * (fl[0] + fr[0]) / 2
+    if gap < -constants.GAP_SCAN_MIN_S:
+        return None          # the parts overlap: not a gap, leave it to the user
+    return float(gap) if gap >= constants.GAP_SCAN_MIN_S else 0.0
+
+
+def measure_dense(master8, master_lengths, follower8, follower_lengths, placements):
+    """Gap at each Source 1 join (seconds, 0.0, or None where the follower cannot tell)."""
+    m_starts = np.concatenate([[0.0], np.cumsum(master_lengths)])
+    f_starts = np.concatenate([[0.0], np.cumsum(follower_lengths)])
+    joins = m_starts[1:-1]
+    if not len(joins):
+        return []
+    rows = scan_rows(master8, follower8, f_starts, placements, joins)
+    speed = float(np.median([p["speed"] for p in placements])) if placements else 1.0
+    return [gap_at(rows, b, speed) for b in joins]

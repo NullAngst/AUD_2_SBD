@@ -172,6 +172,11 @@ class LineupPage(QWidget):
         else:
             self.status.setText(f"Recording {sid}: placed. Line up automatically to follow it through the show.")
         self.edits.clear()
+        for at, gap, k in self._master_gaps(sid):
+            it = QListWidgetItem(f"Recording 1 has nothing for {clock(gap)} at {clock(at)}, between its files "
+                                 f"{k + 1} and {k + 2}; this recording fills it.")
+            it.setData(Qt.ItemDataRole.UserRole, max(at - 3.0, 0.0))
+            self.edits.addItem(it)
         joins = [e for e in drift.get("edits", []) if e["kind"] == "join"]
         for e in drift.get("edits", []):
             if e["kind"] != "edit":
@@ -190,6 +195,21 @@ class LineupPage(QWidget):
         if not self.edits.count():
             self.edits.addItem("No edits found." if src.get("runs") else "")
         self.play_edit.setEnabled(self.edits.count() > 0)
+
+    def _master_gaps(self, sid):
+        """(timeline start, length, file index) of each gap in Recording 1 that recording sid measured."""
+        ms = self.project.get("matrix_settings", {})
+        if ms.get("master_gaps_by") != sid:
+            return []
+        sr = self.project["sample_rate"]
+        lengths = [f["frames"] / sr for f in self.project["sources"][0]["files"]]
+        out, pos = [], 0.0
+        for k, g in enumerate(ms.get("master_gaps", [])):
+            pos += lengths[k]
+            if g:
+                out.append((pos, g, k))
+            pos += g or 0.0
+        return out
 
     def _play_selected(self):
         it = self.edits.currentItem() or self.edits.item(0)

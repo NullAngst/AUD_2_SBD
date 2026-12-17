@@ -35,6 +35,13 @@ STRAY_TOL_S = 0.08
 STEP_SPAN_S = 15.0          # line fits either side of a candidate step use this much
 STEP_OVER_SPREAD = 4.0
 JOIN_OVER_SPREAD = 2.0      # at a known join a smaller step is believable
+BEND_OVER_SPREAD = 1.5      # a step that one smooth curve explains this well is a bend, not an edit
+BEND_TOL_S = 0.010
+BEND_MAX_DRIFT = 0.01       # ...as long as that curve's speed change stays believable for a tape (1%)
+STEP_MIN_QUALITY = 0.7      # an edit away from a join needs solid matches either side, at least this
+                            # share of the pass's median quality: in a noise jam matches are loose and
+                            # wander by tenths of a second. Relative, since a wider search lowers every
+                            # window's quality
 JOIN_NEAR_S = 3.0
 REFINE_TOL_S = 0.06
 MIN_SEGMENT_POINTS = 4
@@ -118,29 +125,70 @@ def _clean(p):
     return p[keep]
 
 
-def _step_at(p, m, span):
-    """Offset step at source time m from line fits on each side, and the larger side's scatter.
-    Each side uses up to `span` of points from the one nearest m, so a step across a stretch with
-    no lock (where the placement was too far off to match) is still seen."""
-    o = p[:, 1] - p[:, 0]
+def _sides(p, m, span):
+    """Masks of the points either side of m that a step test uses: up to `span` of points from
+    the one nearest m, so a step across a stretch with no lock (where the placement was too far
+    off to match) is still seen. None if either side has too few points."""
     lt, rt = p[p[:, 0] < m, 0], p[p[:, 0] > m, 0]
     if not len(lt) or not len(rt):
-        return 0.0, np.inf
+        return None
     left = (p[:, 0] < m) & (p[:, 0] >= lt.max() - span)
     right = (p[:, 0] > m) & (p[:, 0] <= rt.min() + span)
     if left.sum() < MIN_SEGMENT_POINTS or right.sum() < MIN_SEGMENT_POINTS:
+        return None
+    return left, right
+
+
+def _step_at(p, m, span):
+    """Offset step at source time m from line fits on each side, and the larger side's scatter."""
+    sides = _sides(p, m, span)
+    if sides is None:
         return 0.0, np.inf
+    left, right = sides
+    o = p[:, 1] - p[:, 0]
     fl = np.polyfit(p[left, 0], o[left], 1)
     fr = np.polyfit(p[right, 0], o[right], 1)
     spread = max(np.std(o[left] - np.polyval(fl, p[left, 0])), np.std(o[right] - np.polyval(fr, p[right, 0])))
     return float(np.polyval(fr, m) - np.polyval(fl, m)), float(spread)
 
 
+def solid_sides(p, m, span):
+    """Both sides of a candidate step are made of solid matches: each side's median quality is at
+    least STEP_MIN_QUALITY of the median over the whole pass."""
+    sides = _sides(p, m, span)
+    if sides is None:
+        return False
+    floor = STEP_MIN_QUALITY * float(np.median(p[:, 2]))
+    return all(float(np.median(p[k, 2])) >= floor for k in sides)
+
+
+def is_bend(p, m, span, spread):
+    """True when one smooth curve through both sides fits about as well as two lines with a step,
+    with a speed change a tape could make. Tape speed that wanders inside a few seconds, or a
+    noise jam that matches loosely, bends the offset; two straight fits either side of the bend
+    then disagree where they meet and look like a small edit. A real edit steps: no smooth curve
+    follows it, or only one with an impossible speed change across a stretch with no lock."""
+    sides = _sides(p, m, span)
+    if sides is None:
+        return False
+    left, right = sides
+    sel = left | right
+    tc = p[sel, 0] - m
+    o = p[sel, 1] - p[sel, 0]
+    c = np.polyfit(tc, o, 3)
+    res = float(np.std(o - np.polyval(c, tc)))
+    base = (np.polyfit(tc[tc < 0], o[tc < 0], 1)[0] + np.polyfit(tc[tc > 0], o[tc > 0], 1)[0]) / 2
+    grid = np.linspace(tc.min(), tc.max(), 64)
+    drift = float(np.max(np.abs(np.polyval(np.polyder(c), grid) - base)))
+    return res <= max(BEND_OVER_SPREAD * spread, BEND_TOL_S) and drift <= BEND_MAX_DRIFT
+
+
 def split_segments(rows, joins=(), min_quality=MIN_QUALITY):
     """Locked measurements grouped into segments, split where the offset steps and stays stepped:
     by EDIT_MIN_STEP_S or more anywhere, or JOIN_STEP_S or more next to one of the source's own
     file joins (a DVD part loses about 32 ms there). Each side of a step must be steadier than the
-    step itself, and only the biggest step within STEP_SPAN_S counts."""
+    step itself, away from a join it must not be a bend (is_bend), and only the biggest step
+    within STEP_SPAN_S counts."""
     p = rows[rows[:, 2] >= min_quality]
     p = p[np.argsort(p[:, 0])]
     if len(p) < MIN_SEGMENT_POINTS:
@@ -157,7 +205,9 @@ def split_segments(rows, joins=(), min_quality=MIN_QUALITY):
         limit = constants.JOIN_STEP_S if near_join else constants.EDIT_MIN_STEP_S
         over = JOIN_OVER_SPREAD if near_join else STEP_OVER_SPREAD
         if abs(step) >= limit and abs(step) >= over * spread:
-            found.append((m, abs(step)))
+            # a join loses a few tens of ms, small enough for a curve to swallow: only edits get the bend test
+            if near_join or (solid_sides(p, m, span) and not is_bend(p, m, span, spread)):
+                found.append((m, abs(step)))
     cuts = []
     for m, size in sorted(found, key=lambda f: -f[1]):
         if all(abs(m - c) > span for c in cuts):
@@ -297,6 +347,44 @@ def _cut_source(segs, cuts, i):
     return float(inverse(ta, ua, c["at"])), float(inverse(tb, ub, c["at"]))
 
 
+def keep_cut(p, m, joins, span=STEP_SPAN_S):
+    """Does the finest pass still see a step at source time m? A cut at one of the source's own
+    file joins always stays: the loss there is real even when it is too small to measure again."""
+    joins = np.asarray(joins, dtype=float)
+    if len(joins) and np.min(np.abs(joins - m)) <= JOIN_NEAR_S:
+        return True
+    step, spread = _step_at(p, m, span)
+    return (abs(step) >= constants.EDIT_MIN_STEP_S and abs(step) >= STEP_OVER_SPREAD * spread
+            and solid_sides(p, m, span) and not is_bend(p, m, span, spread))
+
+
+def confirm_cuts(ref, mov, rows, segs, spans, cuts, mov_joins, t_lo, t_hi):
+    """Re-test every cut on the last pass's measurements and merge the segments either side of
+    any cut that no longer steps. A cut found by a coarse pass in loose matches (a noise jam) can
+    leave two segments that the fine passes measure as continuous; they become one."""
+    p = rows[rows[:, 2] >= MIN_QUALITY]
+    if len(p) < MIN_SEGMENT_POINTS:
+        return segs, spans, cuts
+    p = _clean(p[np.argsort(p[:, 0])])
+    while cuts:
+        drop = None
+        for i in range(len(cuts)):
+            m = float(np.mean(_cut_source(segs, cuts, i)))
+            if not keep_cut(p, m, mov_joins):
+                drop = i
+                break
+        if drop is None:
+            break
+        lo, hi = spans[drop][0], spans[drop + 1][1]
+        pts = p[(p[:, 0] >= lo) & (p[:, 0] <= hi)]
+        if len(pts) < MIN_SEGMENT_POINTS:
+            break
+        segs = segs[:drop] + [smooth(pts)] + segs[drop + 2:]
+        cuts = [locate_cut(ref, mov, segs[i], segs[i + 1], mov_joins) for i in range(len(segs) - 1)]
+        spans = _spans(segs, cuts, t_lo, t_hi)
+    return segs, spans, cuts
+
+
 def align(ref, mov, runs, mov_joins=(), progress=None):
     """Full alignment. ref: timeline audio, mov: the source's audio, mono at SPECTRAL_SR. runs: the
     placement. mov_joins: source times of the source's own file joins. Returns (segs, spans, cuts,
@@ -328,6 +416,7 @@ def align(ref, mov, runs, mov_joins=(), progress=None):
         spans = _spans(segs, cuts, t_lo, t_hi)
         if progress:
             progress((k + 1) / total)
+    segs, spans, cuts = confirm_cuts(ref, mov, rows, segs, spans, cuts, mov_joins, t_lo, t_hi)
     return segs, spans, cuts, rows
 
 
