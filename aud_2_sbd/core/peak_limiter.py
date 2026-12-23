@@ -5,7 +5,7 @@ Peaks are read at 4x oversampling. The gain that keeps them at the ceiling is sp
 lookahead (a minimum filter, then a box average), so the attack is a ramp that ends at the peak, and
 recovers over 80 ms. The gain never exceeds what the oversampled peak allows.
 
-The recovery is the one loop numpy cannot do at once; numba compiles it (librosa brings numba, so
+The recovery is the one loop numpy cannot do at once; numba compiles it (librosa needs numba too, so
 nothing new to install).
 """
 import numpy as np
