@@ -7,7 +7,8 @@ change to a file, so every one can be taken back:
 - {"kind": "split", "at": t}: a new file starts at t
 - {"kind": "join", "at": t}: the file edge nearest t goes away; the audio is untouched
 - {"kind": "cut", "start": a, "end": b, "fade_s": f}: fade out over the last f seconds before a, drop
-  everything up to b. A cut to the end of a file trims it
+  everything up to b. A cut to the end of a file trims it; "in_s" fades in over the first seconds after
+  b, for a recording that is made to start later
 
 Times are seconds in the recording as it was imported (its files end to end), so repairs do not
 depend on each other's order. pieces() is what the lineup and everything after it uses as the files.
@@ -23,17 +24,18 @@ def edits(src):
 
 
 def _cuts(src, sr, total):
-    """[(start frame, end frame, fade frames)], in order, overlaps merged."""
+    """[(start frame, end frame, fade-out frames, fade-in frames)], in order, overlaps merged."""
     out = []
     for e in sorted((e for e in edits(src) if e["kind"] == "cut"), key=lambda e: e["start"]):
         a, b = int(round(e["start"] * sr)), min(int(round(e["end"] * sr)), total)
         fade = int(round(e.get("fade_s", constants.EDIT_FADE_S) * sr))
+        rise = int(round(e.get("in_s", 0.0) * sr))
         if b <= a:
             continue
         if out and a <= out[-1][1]:
-            out[-1] = (out[-1][0], max(out[-1][1], b), out[-1][2])
+            out[-1] = (out[-1][0], max(out[-1][1], b), out[-1][2], max(out[-1][3], rise))
         else:
-            out.append((max(a, 0), b, fade))
+            out.append((max(a, 0), b, fade, rise))
     return out
 
 
@@ -54,7 +56,7 @@ def _edges(src, sr):
 
 def _kept(a, b, cuts):
     """Frames left of a..b."""
-    return (b - a) - sum(max(0, min(b, c1) - max(a, c0)) for c0, c1, _ in cuts)
+    return (b - a) - sum(max(0, min(b, c1) - max(a, c0)) for c0, c1, *_ in cuts)
 
 
 def pieces(src, sr=None):
@@ -98,7 +100,7 @@ def map_time(src, t, sr, total=None):
 def to_imported(src, t, sr):
     """Repaired time back to imported time (what the user points at on the repaired waveform)."""
     f = int(round(t * sr))
-    for a, b, _ in _cuts(src, sr, _edges(src, sr)[-1]):
+    for a, b, *_ in _cuts(src, sr, _edges(src, sr)[-1]):
         if f >= a:
             f += b - a
     return f / sr
@@ -109,19 +111,22 @@ def apply(audio, out_path, src, sr, progress=None):
     total = audio.shape[0]
     cuts = _cuts(src, sr, total)
     out, tmp = working_file.create(out_path, _kept(0, total, cuts), audio.shape[1])
-    pos, at = 0, 0
-    for a, b, fade in cuts + [(total, total, 0)]:
+    pos, at, rise = 0, 0, 0
+    for a, b, fade, after in cuts + [(total, total, 0, 0)]:
         for i in range(at, a, 1 << 20):
             j = min(i + (1 << 20), a)
             block = np.array(audio[i:j], dtype=np.float32)
             if fade and j > a - fade:
                 g = np.clip((a - np.arange(i, j)) / fade, 0, 1)
                 block *= np.sin(g * np.pi / 2).astype(np.float32)[:, None]
+            if rise and i < at + rise:
+                g = np.clip((np.arange(i, j) - at) / rise, 0, 1)
+                block *= np.sin(g * np.pi / 2).astype(np.float32)[:, None]
             out[pos:pos + (j - i)] = block
             pos += j - i
             if progress:
                 progress(j / max(total, 1))
-        at = b
+        at, rise = b, after
     return working_file.finish(out, tmp, out_path)
 
 
@@ -144,8 +149,11 @@ def report_lines(src, sr):
     out = []
     for e in edits(src):
         if e["kind"] == "cut":
-            out.append(f"{_clock(e['end'] - e['start'])} cut at {_clock(e['start'])}, with a "
-                       f"{e.get('fade_s', constants.EDIT_FADE_S):g} s fade")
+            gone = _clock(e["end"] - e["start"])
+            if e["start"] <= 0 and e.get("in_s"):
+                out.append(f"{gone} left off the start, with a {e['in_s']:g} s fade in")
+            else:
+                out.append(f"{gone} cut at {_clock(e['start'])}, with a {e.get('fade_s', constants.EDIT_FADE_S):g} s fade")
         elif e["kind"] == "split":
             out.append(f"split at {_clock(e['at'])}")
         else:

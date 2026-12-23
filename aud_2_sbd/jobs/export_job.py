@@ -368,8 +368,6 @@ def notes_lines(project, fmt, depth, sr, records, sums_name, titles, level, extr
                      (f"; {constants.DISC_FADE_OUT_S:g} s fade out and {constants.DISC_FADE_IN_S:g} s in at each disc change" if faded else ""))
     elif any(r["track"] is not None for r in records):
         lines.append("Track edges: cut at the track marks, gapless, no fades")
-    if project.get("trimmed_s"):
-        lines.append(f"Left off the start: {_clock(project['trimmed_s'])} of the time before the show")
     bad = [Path(r["path"]).name for r in records if not r["check"]["ok"]]
     diffs = [r["check"]["max_diff"] for r in records if r["check"].get("max_diff") is not None]
     if bad:

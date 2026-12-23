@@ -95,6 +95,36 @@ def render(pair, b, sr, frames):
     return out, np.minimum(weight, 1.0)
 
 
+def recheck(pair, a, b, sr):
+    """A pair measured on other copies of the same files, checked on these. An MP3 starts a little later
+    than the lossless file it came from, so both performances may sit a few ms off; one onset check over
+    the song finds by how much, and the map moves with it."""
+    if not pair["parts"]:
+        return dict(pair)
+    am = beat_map.to_rate(a, sr)
+    hop = constants.CLICK_HOP
+    fr = hop / beat_map.SR
+    out = dict(pair, parts=[dict(p) for p in pair["parts"]], len_a=len(a) / sr)
+    for _ in range(2):
+        placed, weight = render(out, b, sr, len(a))
+        oa, ob = beat_map.onsets(am, hop), beat_map.onsets(beat_map.to_rate(placed, sr), hop)
+        lags = []
+        for lo, hi in covered(out, len(a), sr):
+            for t in np.arange(lo + 5, hi - 5, 5.0):
+                hit = beat_map.local_lag(oa, ob, int(t / fr), int(t / fr), int(4.0 / fr), int(0.08 / fr))
+                if hit and hit[1] > 0.25:
+                    lags.append(hit[0] * fr)
+        late = float(np.median(lags)) if len(lags) >= 3 else 0.0
+        if abs(late) < 0.0005:
+            break
+        for p in out["parts"]:                      # what plays late is taken from later in the second performance
+            if "offset" in p:
+                p["offset"] = round(p["offset"] + late, 5)
+            else:
+                p["beats"] = [[t, round(u + late, 4), q] for t, u, q in p["beats"]]
+    return out
+
+
 def covered(pair, frames, sr):
     """[(start s, end s)] the pair covers, without rendering it."""
     out = []

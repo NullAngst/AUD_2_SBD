@@ -89,7 +89,7 @@ def quiet_vocal(ctx, project_folder, project, sid, path, app_settings):
         return path, False
     cfg = (app_settings or {}).get("demucs") or {}
     key = hashlib.sha256(json.dumps([Path(path).name, cfg.get("model"), constants.ROOM_VOCAL_DB]).encode()).hexdigest()[:20]
-    out = project_store.cache_dir(project_folder) / f"layer_novocal{sid}_{key}.npy"
+    out = project_store.cache_dir(project_folder) / f"singer{sid}_{key}.npy"
     if not out.exists():
         ctx.status(f"Turning down the singer in Recording {sid} (slow: about as long as the show, or longer)")
         stage_stems.lower_centre_vocal(path, out, project["sample_rate"], cfg, ctx.progress)

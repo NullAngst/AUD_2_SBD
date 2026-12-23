@@ -108,7 +108,7 @@ def _other_sources_paths(project_folder, project, source_id, ai_build):
         wpath, steps = plan(project_folder, project, s["id"], ai_build)
         keep += [str(wpath)] + [str(p) for *_, p in steps]
     cache = project_store.cache_dir(project_folder)
-    for pattern in ("matrix_*.npy", "warp_*.npy", "set_*.npy", "shaped_*.npy", "layer_*.npy", "export_*.npy"):
+    for pattern in ("matrix_*.npy", "warp_*.npy", "set_*.npy", "shaped_*.npy", "singer*.npy", "export_*.npy"):
         keep += [str(p) for p in Path(cache).glob(pattern)]
     return keep
 

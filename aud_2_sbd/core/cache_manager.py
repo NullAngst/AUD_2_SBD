@@ -11,8 +11,8 @@ from pathlib import Path
 from aud_2_sbd import constants
 
 # made on the way to a blend, and made again when needed
-INTERMEDIATE = ("warp_*.npy", "layer_*.npy", "edited*_*.npy", "decoded_*.npy", "export_*.npy", "*.partial.npy", "*.raw", "pairs/*.json")
-KEEP = ("matrix_", "set_", "shaped_", "working_source")
+INTERMEDIATE = ("warp_*.npy", "edited*_*.npy", "decoded_*.npy", "export_*.npy", "*.partial.npy", "*.raw", "pairs/*.json")
+KEEP = ("matrix_", "set_", "shaped_", "working_source", "singer")      # singer: hours of separation, never thrown away lightly
 
 
 def size(folder):

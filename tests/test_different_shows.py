@@ -209,3 +209,33 @@ def test_pair_maps_are_plain_json(show):
     ctx, folder, project = show
     set_job.measure(ctx, folder, project, {})
     json.dumps(beat_map_job.load_maps(folder))
+
+
+def test_a_template_from_late_copies_rebuilds_on_the_originals(home):
+    """The set is worked out on copies that start 25 ms late in one recording, then applied to the originals."""
+    from aud_2_sbd.core import project_template
+    from aud_2_sbd.jobs import template_job
+    late = np.zeros(int(0.025 * SR), np.float32)
+    one = [("Alpha", _take(120, 20, 21)), ("Beta", _take(100, 16, 22))]
+    two = [("Alpha", _take(120, 20, 21, tail_s=4)), ("Beta", _take(102, 16, 22))]
+    ctx, folder, project = _project(home, {1: one, 2: [(t, np.concatenate([late, x])) for t, x in two]}, "Copies")
+    set_builder.settings(project)["songs"] = {set_builder.key("Beta"): {"lead": 2}}
+    project["extra_tags"] = {"MOOD": "x"}
+    set_job.build(ctx, folder, project, {})
+    path = template_job.export(folder, project, home)
+    before = beat_map_job.load_maps(folder)
+    ctx, folder, fresh = _project(home, {1: one, 2: two}, "Originals")
+    for s in fresh["sources"]:
+        s["other_show"] = False
+    template, problems, _ = template_job.preview(path, fresh)
+    assert not problems and template["version"] == project_template.VERSION
+    template_job.apply(ctx, folder, fresh, template, {})
+    after = beat_map_job.load_maps(folder)
+    assert set(after) == set(before) and fresh["extra_tags"] == {"MOOD": "x"}
+    rows = {r["title"]: r for r in fresh["matrix_settings"]["set_songs"]}
+    assert rows["Beta"]["lead"] == 2
+    pair = after["alpha|1|2"]
+    assert pair["kind"] == before["alpha|1|2"]["kind"] == "shift"
+    # the originals of both nights start on the grid, so the right shift is a whole number of beats: 0
+    assert abs(pair["parts"][0]["offset"] + pair["b_from"]) < 0.005
+    assert abs(before["alpha|1|2"]["parts"][0]["offset"] + before["alpha|1|2"]["b_from"] - 0.025) < 0.005

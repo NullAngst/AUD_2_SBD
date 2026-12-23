@@ -2,7 +2,10 @@
 
 A template carries each recording's type and file list (names and lengths), the lineup (the maps
 from each recording onto the timeline, Source 1's file gaps, the steady clock), the matrix layer
-settings, the repair and cleanup settings, track marks and titles, tags, and export settings.
+settings, the repair and cleanup settings, repairs to the files, track marks and titles, tags, artwork
+paths, discs, level and tone per track, and export settings. For a set of different shows it carries the
+song lists, leads, running order and layers, and every measured song pair, so none of that is worked out
+again; the pairs are only checked against the new files (core/song_pair.py recheck).
 Load the same recordings in the same order (for example the lossless files a set of MP3s came
 from), apply the template, and the project ends up where the template's project was.
 
@@ -21,15 +24,17 @@ from pathlib import Path
 import numpy as np
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import stage_registry, stage_speed
+from aud_2_sbd.core import stage_registry, stage_speed, track_edit
 
 KIND = "AUD_2_SBD template"
-VERSION = 1
+VERSION = 2
 LENGTH_TOL_S = 0.002        # files closer than this in length need no lineup check
 LENGTH_MAX_S = 2.0          # further apart than this they are probably different files
 MS_KEYS = ("master_gaps", "master_gaps_measured", "master_gaps_by", "steady_source", "steady_override",
            "blend_modes", "crossover", "gap_ranges", "start_shift_s")
-SOURCE_KEYS = ("type", "repair", "layer", "trim", "pins", "overrides", "confirmed", "import_mode")
+SOURCE_KEYS = ("type", "repair", "layer", "trim", "pins", "overrides", "confirmed", "import_mode", "label", "note", "preset",
+               "show_date", "other_show", "finished", "edits", "songs", "song_titles", "layer_weight")
+PROJECT_KEYS = ("extra_tags", "artwork", "discs", "replay_gain", "chapters", "shape", "set")
 
 
 def file_name(project, title):
@@ -38,12 +43,20 @@ def file_name(project, title):
 
 
 def _lengths(project, src):
+    """Seconds per file as the lineup sees them: repaired, and after the Speed stage."""
     sr = project["sample_rate"]
-    ratio = 1.0
+    files = track_edit.pieces(src, sr)
     v = stage_registry.values(src.get("repair"), stage_speed)
-    if v.get("enabled"):
-        ratio = stage_speed.ratio(v)
-    return [f["frames"] / sr * ratio for f in src["files"]]
+    ratios = stage_speed.file_ratios(v, len(files)) if v.get("enabled") else [1.0] * len(files)
+    return [f["frames"] / sr * r for f, r in zip(files, ratios)]
+
+
+def _raw_lengths(project, src):
+    return [f["frames"] / project["sample_rate"] for f in src["files"]]
+
+
+def is_set(project):
+    return any(s.get("other_show") for s in project["sources"][1:])
 
 
 def _starts(lengths):
@@ -94,11 +107,14 @@ def _markers_on_master(project):
     """Track marks sit on the output timeline. That is Source 1's own clock unless a matrix runs on
     another recording's clock; then they are kept in plain seconds."""
     ms = project.get("matrix_settings", {})
+    if is_set(project):
+        return False
     return not project.get("matrix") or ms.get("steady_source") in (None, project["sources"][0]["id"])
 
 
-def build(project):
-    """The template for a project, as a dict ready for json.dump."""
+def build(project, pairs=None):
+    """The template for a project, as a dict ready for json.dump. pairs: the measured song pairs of a set
+    of different shows (jobs/beat_map_job.py keeps them)."""
     ms = project.get("matrix_settings", {})
     master = project["sources"][0]
     m_len = _lengths(project, master)
@@ -112,7 +128,7 @@ def build(project):
         entry["id"] = src["id"]
         entry["files"] = [dict({"name": Path(f.get("original") or f.get("path") or "").name,
                                 "seconds": round(n, 6)}, **({"disc": f["disc"]} if f.get("disc") else {}))
-                          for f, n in zip(src["files"], lengths)]
+                          for f, n in zip(src["files"], _raw_lengths(project, src))]
         if src is not master:
             entry["runs"] = _runs_out(src.get("runs"), st, tl)
             entry["runs_tracked"] = _runs_out(src.get("runs_tracked"), st, tl)
@@ -132,13 +148,15 @@ def build(project):
         "markers": [dict(m, t=_to_file(m["t"] + shift, tl)) if _markers_on_master(project) else dict(m)
                     for m in project.get("markers", [])],
         "tags": project.get("tags", {}), "info": project.get("info", {}),
+        **{k: project[k] for k in PROJECT_KEYS if k in project},
+        "pairs": pairs or {},
         "export": {k: last_export[k] for k in ("format", "depth") if k in last_export},
     }
 
 
-def save(project, folder, title=None):
+def save(project, folder, title=None, pairs=None):
     path = Path(folder) / file_name(project, title or project.get("name", "Project"))
-    path.write_text(json.dumps(build(project), indent=1))
+    path.write_text(json.dumps(build(project, pairs), indent=1))
     return path
 
 
@@ -165,7 +183,8 @@ def check(template, project):
             problems.append(f"Recording {i}: the template has {len(t['files'])} files, this project has "
                             f"{len(p['files'])}.")
             continue
-        worst = max((abs(a["seconds"] - b) for a, b in zip(t["files"], _lengths(project, p))), default=0.0)
+        now = _raw_lengths(project, p) if int(template.get("version", 1)) >= 2 else _lengths(project, p)
+        worst = max((abs(a["seconds"] - b) for a, b in zip(t["files"], now)), default=0.0)
         if worst > LENGTH_MAX_S:
             problems.append(f"Recording {i}: a file differs in length by {worst:.1f} s from the template's. "
                             f"Check the files and their order.")
@@ -187,20 +206,27 @@ def apply(template, project):
     for k, v in template.get("matrix_settings", {}).items():
         ms[k] = v
     ms["master_gaps_locked"] = True          # the template's gaps stand; lining up does not re-measure them
-    master = project["sources"][0]
-    m_len = _lengths(project, master)
-    tl = timeline_starts(m_len, ms.get("master_gaps") or [])
-    recheck = []
+    for k in PROJECT_KEYS:
+        if k in template:
+            project[k] = template[k]
     for t, src in zip(template["sources"], project["sources"]):
         for k in SOURCE_KEYS:
             if k in t:
                 src[k] = t[k]
+        src["edit_rate"] = project["sample_rate"]
+    master = project["sources"][0]
+    m_len = _lengths(project, master)
+    tl = timeline_starts(m_len, ms.get("master_gaps") or [])
+    recheck = []
+    new_style = int(template.get("version", 1)) >= 2
+    for t, src in zip(template["sources"], project["sources"]):
         for tf, f in zip(t["files"], src["files"]):
             if tf.get("disc"):
                 f["disc"] = tf["disc"]
         lengths = _lengths(project, src)
         st = _starts(lengths)
-        differs = max(abs(a["seconds"] - b) for a, b in zip(t["files"], lengths)) > LENGTH_TOL_S if lengths else False
+        now = _raw_lengths(project, src) if new_style else lengths
+        differs = max(abs(a["seconds"] - b) for a, b in zip(t["files"], now)) > LENGTH_TOL_S if now else False
         if src is master:
             if differs:
                 recheck += [s["id"] for s in project["sources"][1:]]
@@ -224,4 +250,6 @@ def apply(template, project):
     if template.get("export"):
         project["template_export"] = template["export"]
     ms["stale"] = True
+    if is_set(project):
+        return []                               # a set checks its song pairs instead
     return sorted(set(recheck))

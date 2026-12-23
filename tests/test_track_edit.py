@@ -47,6 +47,15 @@ def test_cut_shortens_and_ends_at_silence(tmp_path):
     assert track_edit.pieces(src) == src["files"]
 
 
+def test_a_later_start_fades_in(tmp_path):
+    src = _source(50)
+    x = _audio(tmp_path / "w.npy", 50)
+    track_edit.add(src, {"kind": "cut", "start": 0.0, "end": 20.0, "fade_s": 0.0, "in_s": 4.0}, SR)
+    y = track_edit.apply(x, tmp_path / "e.npy", src, SR)
+    assert len(y) == 30000 and abs(y[0]).max() == 0 and np.array_equal(y[4000:], x[24000:])
+    assert track_edit.report_lines(src, SR) == ["0:20 left off the start, with a 4 s fade in"]
+
+
 def test_quietest_spot(tmp_path):
     x = np.random.default_rng(0).normal(0, 0.2, (40 * SR, 2)).astype(np.float32)
     x[18 * SR:21 * SR] *= 0.01

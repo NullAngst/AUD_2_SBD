@@ -66,6 +66,12 @@ def _measure(args):
     return pair
 
 
+def _recheck(args):
+    a_path, b_path, sr, a_span, b_span, pair = args
+    a, b = np.asarray(_span(a_path, sr, *a_span)), np.asarray(_span(b_path, sr, *b_span))
+    return dict(song_pair.recheck(pair, a, b, sr), b_from=b_span[0])
+
+
 def _pool(ctx, fn, jobs, label, base, span, on_result):
     """Run fn over {id: args} in SET_WORKERS processes; failures go to on_result as an Exception."""
     done = 0
@@ -98,6 +104,13 @@ def run(ctx, project_folder, project, wanted):
     maps = load_maps(project_folder)
     signature = {w["id"]: hashlib.sha256(json.dumps([Path(w["a"]).name, w["a_span"], Path(w["b"]).name, w["b_span"],
                                                      w["medium"]]).encode()).hexdigest()[:20] for w in wanted}
+    known = {w["id"]: (w["a"], w["b"], sr, w["a_span"], w["b_span"], maps[w["id"]]) for w in wanted
+             if (maps.get(w["id"]) or {}).get("template")}
+    if known:
+        def moved(k, r):
+            maps[k] = {} if isinstance(r, Exception) else dict(r, signature=signature[k], template=False)
+        _pool(ctx, _recheck, known, "Checking the template's song pairs", 0.0, 1.0, moved)
+        save_maps(project_folder, maps)
     todo = [w for w in wanted if (maps.get(w["id"]) or {}).get("signature") != signature[w["id"]]]
     if todo:
         cents = {}
