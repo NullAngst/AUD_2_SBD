@@ -22,6 +22,24 @@ def timeline_frames(runs_by_source, sr, extra_s=1.0):
     return int(np.ceil((end + extra_s) * sr))
 
 
+def split_long(runs, max_s):
+    """Extra knots on the same straight line every max_s seconds of source, so no piece resampled at
+    once is longer than that. A 2-hour file in one piece needs gigabytes; the map is unchanged."""
+    out = []
+    for r in runs:
+        kt, kv = list(r["knots_t"]), list(r["knots_v"])
+        nt, nv = [kt[0]], [kv[0]]
+        for k in range(len(kt) - 1):
+            n = int((kt[k + 1] - kt[k]) // max_s)
+            for j in range(1, n + 1):
+                f = j * max_s / (kt[k + 1] - kt[k])
+                if f < 1 - 1e-9:
+                    nt.append(kt[k] + f * (kt[k + 1] - kt[k])); nv.append(kv[k] + f * (kv[k + 1] - kv[k]))
+            nt.append(kt[k + 1]); nv.append(kv[k + 1])
+        out.append(dict(r, knots_t=nt, knots_v=nv))
+    return out
+
+
 def render(src, runs, sr, out_path, total_frames, delay_s=0.0, margin_s=constants.WARP_MARGIN_S, progress=None):
     """Warp src (frames x channels, source time) onto the timeline. Returns (audio memmap, coverage path).
 
@@ -35,6 +53,7 @@ def render(src, runs, sr, out_path, total_frames, delay_s=0.0, margin_s=constant
     wsum, w_tmp = working_file.create(wpath, total_frames, 1)
     wsum[:] = 0.0
     m = int(margin_s * sr)
+    runs = split_long(runs, constants.WARP_PIECE_S)
     segments = [(r, k) for r in runs for k in range(len(r["knots_t"]) - 1)]
     for n_done, (r, k) in enumerate(segments):
         kt, kv = r["knots_t"], r["knots_v"]

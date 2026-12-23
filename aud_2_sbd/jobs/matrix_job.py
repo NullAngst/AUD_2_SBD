@@ -13,15 +13,17 @@ import numpy as np
 from aud_2_sbd import constants
 from aud_2_sbd.core import (dense_align, matrix_blend, matrix_drift_track, matrix_place, matrix_speed_sweep,
                             matrix_warp, master_gaps, project_store, source_slots, spectral_match, stage_registry,
-                            stage_speed, steady_clock, working_file)
+                            stage_speed, steady_clock, stretch_class, track_edit, working_file)
 from aud_2_sbd.jobs import repair_job
 
 HOP = matrix_speed_sweep.HOP
 
 
-def _speed_ratio(src):
+def _speed_ratios(src):
+    """How much longer each file of a source is after its Speed stage."""
     values = stage_registry.values(src.get("repair"), stage_speed)
-    return stage_speed.ratio(values) if values.get("enabled") else 1.0
+    files = track_edit.pieces(src)
+    return stage_speed.file_ratios(values, len(files)) if values.get("enabled") else [1.0] * len(files)
 
 
 def source_audio(ctx, project_folder, project, source_id, app_settings, sub=None):
@@ -47,8 +49,7 @@ class _Sub:
 
 def file_lengths_s(project, src):
     sr = project["sample_rate"]
-    r = _speed_ratio(src)
-    return [f["frames"] / sr * r for f in src["files"]]
+    return [f["frames"] / sr * r for f, r in zip(track_edit.pieces(src), _speed_ratios(src))]
 
 
 def file_envelopes(audio, lengths, sr):
@@ -161,30 +162,33 @@ def track(ctx, project_folder, project, source_id, app_settings):
     ctx.status(f"Reading Source {source_id}")
     audio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
     ref8 = spectral_match.to_rate_chunked(ref, sr)
-    mov8 = spectral_match.to_rate_chunked(audio, sr, scale=_speed_ratio(src))
+    mov8 = spectral_match.to_rate_chunked(audio, sr)
     lengths = file_lengths_s(project, src)
     starts = np.concatenate([[0.0], np.cumsum(lengths)[:-1]])
+    ctx.status("Telling music from crowd")
+    stretch = stretch_class.classify(ref8)
     ctx.status("Lining up across the whole show")
     segs, spans, cuts, rows = dense_align.align(ref8, mov8, src["runs"], mov_joins=starts[1:].tolist(),
-                                                progress=ctx.sub(0.2, 0.8))
+                                                progress=ctx.sub(0.2, 0.8), stretch=stretch)
     runs = dense_align.to_runs(segs, spans, starts, lengths)
     src["runs_tracked"] = matrix_drift_track.apply_to_runs(runs, [], [], pins=src.get("pins", []))
-    src["drift"] = drift_report(src["runs"], segs, spans, cuts, rows, starts)
+    src["drift"] = drift_report(src["runs"], segs, spans, cuts, rows, starts, stretch)
     project_store.save(project_folder, project)
     ctx.progress(1.0)
     return src["drift"]
 
 
-def drift_report(place_runs, segs, spans, cuts, rows, file_starts):
+def drift_report(place_runs, segs, spans, cuts, rows, file_starts, stretch=None):
     """What the drift graph and the edit list show: each window's offset from the placement, the
-    final map's offset, and the edits and join losses found."""
+    final map's offset, the edits and join losses found, and the crowd stretches left out."""
     def placed(t):
         for r in place_runs:
             if r["knots_t"][0] <= t <= r["knots_t"][-1]:
                 return float(np.interp(t, r["knots_t"], r["knots_v"]))
         return np.nan
 
-    good = rows[rows[:, 2] >= dense_align.MIN_QUALITY] if len(rows) else rows
+    good = dense_align.music_rows(rows, dense_align.REFINE_PASSES[-1][0], stretch)
+    good = good[good[:, 2] >= dense_align.MIN_QUALITY] if len(good) else good
     step = max(1, len(good) // 4000)
     times = good[::step, 1]
     offs = np.array([u - placed(t) for t, u, _ in good[::step]])
@@ -219,7 +223,9 @@ def drift_report(place_runs, segs, spans, cuts, rows, file_starts):
         "times": np.round(times[fin], 3).tolist(), "offsets_ms": np.round(offs[fin] * 1000, 2).tolist(),
         "scores": [1.0] * int(fin.sum()),
         "smooth_times": np.round(st, 3).tolist(), "smooth_ms": np.round(so_ms, 2).tolist(),
-        "confident_pct": round(dense_align.confidence(rows, segs, spans) * 100, 1),
+        "confident_pct": round(dense_align.confidence(rows, segs, spans, stretch=stretch) * 100, 1),
+        "crowd": [[round(a, 1), round(b, 1)] for a, b in stretch.crowd_stretches()] if stretch else [],
+        "crowd_min": round(stretch.crowd_minutes(), 1) if stretch else 0.0,
         "std_ms": None, "range_ms": [round(float(np.nanmin(so_ms)), 1), round(float(np.nanmax(so_ms)), 1)]
         if len(so_ms) else None,
         "jumps_s": [e["timeline_s"] for e in edits],
@@ -240,16 +246,19 @@ def measure_master_gaps(ctx, project_folder, project, source_id, app_settings):
     returns them (None where the source could not tell)."""
     master = project["sources"][0]
     src = project_store.source(project, source_id)
-    if len(master["files"]) < 2 or not src.get("placements"):
+    if len(track_edit.pieces(master)) < 2 or not src.get("placements"):
         return []
     sr = project["sample_rate"]
     ctx.status("Checking Source 1's file joins for missing audio")
     maudio, _ = source_audio(ctx, project_folder, project, master["id"], app_settings)
     faudio, _ = source_audio(ctx, project_folder, project, source_id, app_settings)
-    m8 = spectral_match.to_rate_chunked(maudio, sr, scale=_speed_ratio(master))
-    f8 = spectral_match.to_rate_chunked(faudio, sr, scale=_speed_ratio(src))
+    m8 = spectral_match.to_rate_chunked(maudio, sr)
+    f8 = spectral_match.to_rate_chunked(faudio, sr)
+    shas = [[f.get("sha256", "") for f in s["files"]] for s in (master, src)]
+    key = master_gaps.cache_key(*shas, src["placements"], extra=[[s.get("repair"), s.get("edits")] for s in (master, src)])
     gaps = master_gaps.measure_dense(m8, file_lengths_s(project, master), f8, file_lengths_s(project, src),
-                                     src["placements"])
+                                     src["placements"], progress=ctx.progress,
+                                     cache_file=project_store.cache_dir(project_folder) / f"gaps_{key}.json")
     ms = project["matrix_settings"]
     ms["master_gaps"] = [g or 0.0 for g in gaps]
     ms["master_gaps_measured"] = [g is not None for g in gaps]
@@ -264,7 +273,7 @@ def place_with_gaps(ctx, project_folder, project, source_id, app_settings):
     Gaps set by hand or by a template are kept."""
     ms = project["matrix_settings"]
     first = source_id == project["sources"][1]["id"]
-    if not first or ms.get("master_gaps_locked") or len(project["sources"][0]["files"]) < 2:
+    if not first or ms.get("master_gaps_locked") or len(track_edit.pieces(project["sources"][0])) < 2:
         return place(ctx, project_folder, project, source_id, app_settings)
     ms["master_gaps"] = []
     place(ctx, project_folder, project, source_id, app_settings)
