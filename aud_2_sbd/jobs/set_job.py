@@ -50,7 +50,8 @@ def weights(project):
     out = {}
     for s in project["sources"]:
         w = s.get("layer_weight")
-        out[s["id"]] = float(w) if w is not None else recording_card.weight(s)
+        others = [o["card"] for o in project["sources"] if o is not s and o.get("card")]
+        out[s["id"]] = float(w) if w is not None else recording_card.weight(s, others)
     return out
 
 
@@ -296,8 +297,11 @@ def report_lines(project, rows, pairs, lowered):
         text += (f"; its singer is {-constants.ROOM_VOCAL_DB:g} dB down in the centre, a faint trace of the second voice can remain"
                  if lowered else "; its singer was not turned down, so two voices can be heard in places")
         out.append(text)
-        holes = [(r["title"], h) for r in rows if r["layers"] for h in
-                 room_layer.holes([x for ly in r["layers"] for x in ly["spans"]], r["start"], r["end"])]
+        holes = []
+        for r in rows:
+            covered = [x for ly in r["layers"] for x in ly["spans"]]
+            if covered:                             # after the last bar the room's crowd goes on by itself
+                holes += [(r["title"], h) for h in room_layer.holes(covered, r["start"], max(b for _, b in covered))]
         if holes:
             out.append("Bars with no room under them: " + ", ".join(f"{t} ({b - a:.0f} s)" for t, (a, b) in holes))
     for r in rows:

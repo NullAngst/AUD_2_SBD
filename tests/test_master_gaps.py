@@ -101,3 +101,11 @@ def test_long_gap_with_a_wobbling_follower(tmp_path):
     assert abs(gaps[at] - missing) < 0.015
     assert all(g == 0.0 for k, g in enumerate(gaps) if k != at)
     assert master_gaps.measure_dense(None, None, None, None, None, cache_file=cache) == gaps
+
+
+def test_gap_inside_one_long_follower_file():
+    missing = 200.0
+    master, m_len, follower, f_len, _, at = _tour(missing, joins=3)
+    places = [{"index": 0, "start": 0.0, "speed": SPEED, "score": 0.4, "next_best": 0.05}]
+    gaps = master_gaps.measure_dense(master, m_len, follower, [sum(f_len)], places, workers=1)
+    assert abs(gaps[at] - missing) < 0.05

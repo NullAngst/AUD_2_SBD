@@ -3,7 +3,8 @@
 # each step is its own script under packaging/.
 # Usage: bash build_appimage.sh <x86_64|aarch64> <standard|ai>
 # Everything it downloads (ffmpeg, LSP Plugins, PortAudio, appimagetool, Python packages) is the
-# latest version at build time. Nothing is pinned.
+# latest version at build time. libsndfile, rubberband and metaflac are the build machine's own.
+# Nothing is pinned.
 set -euo pipefail
 export LC_ALL=C
 
@@ -83,12 +84,15 @@ bash packaging/build_portaudio.sh "$share/lib"
 printf '== 5. libsndfile\n'
 bash packaging/bundle_libsndfile.sh "$share/lib"
 
+printf '== 6. rubberband and metaflac\n'
+bash packaging/bundle_audio_tools.sh "$share/bin" "$share/lib"
+
 if [ "$flavor" = "ai" ]; then
-    printf '== 6. Demucs models\n'
+    printf '== 7. Demucs models\n'
     python3 packaging/fetch_demucs_models.py "$share/demucs_models"
 fi
 
-printf '== 7. PyInstaller\n'
+printf '== 8. PyInstaller\n'
 extra=()
 if [ "$flavor" = "ai" ]; then
     extra=(--collect-all demucs --collect-submodules torch --collect-data torch --collect-all torchaudio)
@@ -100,19 +104,20 @@ python3 -m PyInstaller --noconfirm --clean --onedir --name AUD_2_SBD \
     --collect-all pedalboard \
     --collect-all sounddevice --hidden-import _sounddevice \
     --collect-all soundfile \
-    --collect-data librosa --collect-data pyloudnorm \
+    --collect-submodules librosa --collect-data librosa --collect-data pyloudnorm \
+    --collect-all llvmlite --collect-submodules numba \
     "${extra[@]}" \
     "$root/packaging/launcher.py"
 cp -R -- "$work/dist/AUD_2_SBD" "$appdir/usr/bin/AUD_2_SBD"
 
-printf '== 8. AppDir\n'
+printf '== 9. AppDir\n'
 cp -- packaging/AppRun "$appdir/AppRun"
 chmod +x "$appdir/AppRun"
 cp -- packaging/aud_2_sbd.desktop "$appdir/aud_2_sbd.desktop"
 cp -- packaging/aud_2_sbd.png "$appdir/aud_2_sbd.png"
 cp -- LICENSE "$share/LICENSE"
 
-printf '== 9. appimagetool\n'
+printf '== 10. appimagetool\n'
 curl -fsSL -o "$work/appimagetool" \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
 chmod +x "$work/appimagetool"

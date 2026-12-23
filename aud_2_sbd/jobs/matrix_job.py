@@ -322,6 +322,8 @@ def build(ctx, project_folder, project, app_settings, need_sources=False):
         project_store.save(project_folder, project)
         ctx.progress(1.0)
         return {"output": str(out_path), "sources": None, "steady_index": steady}
+    for old in cache.glob("warp_ref_*"):                    # the lineup's copies; made again if it runs again
+        old.unlink(missing_ok=True)
     n = len(srcs)
     for i, (s, runs) in enumerate(zip(srcs, final)):
         ctx.status(f"Warping Source {s['id']}")

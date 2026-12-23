@@ -62,3 +62,25 @@ def test_gap_fill_takes_over_where_master_is_missing(tmp_path):
     assert abs(out[sr * 3, 0] - 0.1) < 1e-4          # master leads
     assert abs(out[sr * 10, 0] - 0.3) < 1e-4         # follower fills the gap
     assert np.all(np.isfinite(out))
+
+
+def test_room_layer_goes_around_a_dry_front_without_seams(tmp_path, music):
+    sr = 24000
+    dry = music(sr, 40, seed=3)
+    dry = dry.mean(axis=1) if dry.ndim == 2 else dry
+    hall = np.random.default_rng(1).standard_normal((len(dry), 2)).astype(np.float32) * 0.05
+    hall += np.stack([np.roll(dry, 300), np.roll(dry, 410)], axis=1) * 0.5
+    front = np.stack([dry, dry], axis=1).astype(np.float32)
+    full = np.ones((len(dry), 1), dtype=np.float32)
+
+    def made(name, mode, chunk_s):
+        sources = [{"id": 1, "type": "SBD", "audio": front, "weight": full, "layer": {}},
+                   {"id": 2, "type": "AUD", "audio": hall, "weight": full, "layer": {"enabled": True, "mode": mode}}]
+        matrix_blend.prepare(sources, sr)
+        return np.array(matrix_blend.blend(sources, sr, tmp_path / name, {"blend_modes": ["layer"]}, chunk_s=chunk_s))
+    out = made("room.npy", "room", 30.0)
+    mid, side = out.mean(axis=1), (out[:, 0] - out[:, 1]) / 2
+    assert np.std(side) > 0.05 * np.std(mid)                            # the front had no width at all
+    assert np.corrcoef(mid, dry)[0, 1] > 0.95                           # and still leads
+    again = made("room_small.npy", "room", 7.0)
+    assert np.abs(out - again).max() < 0.02 * np.abs(out).max()         # chunk edges leave no mark

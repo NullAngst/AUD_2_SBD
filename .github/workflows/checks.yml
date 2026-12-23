@@ -28,7 +28,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg p7zip-full shellcheck libsndfile1 libportaudio2 \
+          sudo apt-get install -y ffmpeg p7zip-full shellcheck rubberband-cli flac libsndfile1 libportaudio2 \
             libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libcairo2 python3-venv
 
       - name: Pick Python

@@ -56,7 +56,7 @@ class StretchMap:
         """[(start, end)] in timeline seconds of the crowd stretches."""
         crowd = np.concatenate([[False], self.played & ~self.music, [False]]).astype(int)
         d = np.diff(crowd)
-        return [(a * HOP_S, b * HOP_S) for a, b in zip(np.where(d == 1)[0], np.where(d == -1)[0])
+        return [(float(a * HOP_S), float(b * HOP_S)) for a, b in zip(np.where(d == 1)[0], np.where(d == -1)[0])
                 if (b - a) * HOP_S >= min_s]
 
     def crowd_minutes(self):

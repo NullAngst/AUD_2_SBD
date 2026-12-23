@@ -14,6 +14,7 @@ import functools
 
 import numpy as np
 from scipy import signal
+from scipy.ndimage import uniform_filter1d
 
 from aud_2_sbd import constants
 from aud_2_sbd.core import stretch_class
@@ -50,7 +51,8 @@ def treat(x, sr):
     hp = signal.butter(4, constants.ROOM_HIGHPASS_HZ, "highpass", fs=sr, output="sos")
     y = signal.sosfiltfilt(hp, y, axis=0)
     # a little air back: a room far from the stage is dull up there
-    air = signal.firwin2(511, [0, 2500, 5000, 9000, 14000, sr / 2], 10 ** (np.array([0, 0, 2.2, 3.2, 1.5, 0]) / 20), fs=sr)
+    points = [p for p in ((0, 0), (2500, 0), (5000, 2.2), (9000, 3.2), (14000, 1.5)) if p[0] < sr / 2] + [(sr / 2, 0)]
+    air = signal.firwin2(511, [f for f, _ in points], [10 ** (db / 20) for _, db in points], fs=sr)
     return signal.oaconvolve(y, air[:, None], mode="same", axes=0).astype(np.float32)
 
 
@@ -113,8 +115,7 @@ def after_song_gain(lead, sr, lead_lufs):
     talks on the lead."""
     t = np.arange(len(lead)) / sr
     talk = np.clip((_level_curve(lead, sr) - (lead_lufs - 17)) / 6, 0, 1)
-    k = int(0.5 * sr)
-    smooth = np.convolve(np.pad(talk, k, mode="edge"), np.ones(2 * k + 1) / (2 * k + 1), mode="valid")[:len(t)]
+    smooth = uniform_filter1d(talk, 2 * int(0.5 * sr) + 1, mode="nearest")
     return np.clip(t / constants.ROOM_SWELL_S, 0, 1) * constants.ROOM_SWELL_DB - constants.ROOM_DUCK_DB * smooth
 
 

@@ -186,6 +186,8 @@ HEAVY_POLL_S = 0.2              # how often a waiting job looks whether it may s
 # Source 1 gap scan: neighbours, early stop, two joins at a time
 GAP_SCAN_FIRST_WINDOWS = 4      # windows per side tried first; if both fits hold, the join is done
 GAP_SCAN_WORKERS = 2
+GAP_SCAN_FAR_S = 1500.0         # a gap inside one long follower file: how far on its other side is looked for
+GAP_SCAN_FAR_PIECE_S = 240.0
 
 # Pitch per file (core/pitch_offset.py)
 PITCH_BINS_PER_OCTAVE = 600     # 2-cent steps

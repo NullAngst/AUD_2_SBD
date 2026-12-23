@@ -14,6 +14,10 @@ before it and from the start of the one after it, which differ when Source 1's g
 Each join starts with a few windows a side and stops there when both lines hold. And joins are
 measured side by side in two processes, with the answers cached.
 
+When the follower is one long file and the gap falls inside it, no placement of the file is right on
+both sides of the join. Then the first music past the join is looked for in the follower itself, up to
+GAP_SCAN_FAR_S away from where the other side ended.
+
 measure_gap is the older envelope method, which needs one follower file to cover both sides.
 """
 import hashlib
@@ -183,6 +187,14 @@ def measure_join(master8, follower8, follower_starts, preds, join, speed):
         gap = gap_at(np.vstack(quick), join, speed)
         if gap is not None:
             return gap, len(done)
+    if (quick[0] is None) != (quick[1] is None):
+        side = 1 if quick[1] is None else 0
+        found = _far_side(master8, follower8, follower_starts, quick[1 - side], join, side, speed)
+        if found:
+            rows = _quick_side(match, windows_near([found], follower_starts, join)[side], join, side, speed)
+            gap = gap_at(np.vstack([rows, quick[1 - side]]), join, speed) if rows is not None else None
+            if gap is not None:
+                return gap, len(done)
     narrow = [x for x in left + right if x[3] == constants.GAP_SCAN_SEARCH_S]
     for ws in (narrow, left + right):
         rows = [r for r in map(match, ws) if r]
@@ -190,6 +202,44 @@ def measure_join(master8, follower8, follower_starts, preds, join, speed):
         if gap is not None:
             return gap, len(done)
     return None, len(done)
+
+
+def _far_side(master8, follower8, follower_starts, known, join, side, speed):
+    """A prediction (like predictions() makes) for the side of a join nothing was found on: windows of
+    Source 1 there, looked for in the follower beyond where the known side ends. None when they do not
+    agree on a place. known: rows of the other side."""
+    sr, w = spectral_match.SR, constants.GAP_SCAN_WINDOW_S
+    line = _line(_sides(known, join)[1 - side], speed)
+    if line is None:
+        return None
+    t_edge = (join - line[1]) / line[0]                  # follower time where the known side reaches the join
+    starts = join + np.array([1.0, 8.0, 15.0]) if side else join - w - np.array([1.0, 8.0, 15.0])
+    offsets = []
+    for u in starts:
+        mov = np.asarray(master8[int(u * sr):int((u + w) * sr)]) if u >= 0 else np.zeros(0)
+        if len(mov) < w * sr - 1 or np.std(mov) < 1e-4:
+            continue
+        best = None
+        piece = constants.GAP_SCAN_FAR_PIECE_S
+        for k in range(int(np.ceil(constants.GAP_SCAN_FAR_S / piece))):
+            a = t_edge + k * piece - 2 if side else t_edge - (k + 1) * piece - 2
+            b = a + piece + w + 4
+            ref = np.asarray(follower8[int(max(a, 0) * sr):int(max(b, 0) * sr)])
+            if len(ref) < len(mov) * 2:
+                continue
+            lag, q = spectral_match.match(ref, mov, 0.0)
+            if best is None or q > best[1]:
+                best = (max(a, 0) + lag, q)
+        if best and best[1] >= constants.GAP_SCAN_MIN_QUALITY:
+            offsets.append(best[0] - u / speed)
+    if len(offsets) < 2:
+        return None
+    mid = float(np.median(offsets))
+    if sum(abs(o - mid) < 0.5 for o in offsets) < 2:
+        return None
+    t = join / speed + mid                               # follower time of the join as this side sees it
+    f = int(np.clip(np.searchsorted(follower_starts, t, side="right") - 1, 0, len(follower_starts) - 2))
+    return f, join - (t - follower_starts[f]) * speed, speed, constants.GAP_SCAN_SEARCH_S
 
 
 def _join_in_process(args):
