@@ -94,7 +94,7 @@ def write_source(project_folder, source, audio, weight, runs, sr, file_records, 
                 x = _processed(audio, weight, i, j, match_fir) * gain
                 f.write(export_dither.apply(x, depth, rng, fmt))
         tag_writer.write(out, dict(tags, title=Path(rec["original"]).stem,
-                                   source=source["type"], comment_extra=f"Adjusted to the matrix clock, Source {source['id']}"))
+                                   source=source.get("label") or source["type"], comment=f"Adjusted to the matrix clock, Source {source['id']}"))
         written.append(out)
         if progress:
             progress((n + 1) / len(spans))

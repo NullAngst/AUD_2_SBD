@@ -1,4 +1,4 @@
-"""Add files to an existing source: CD 2 of a set, a second tape. They go on after what is there."""
+"""Add files to an existing source: CD 2 of a set, a second reel or card. They go on after what is there."""
 from pathlib import Path
 
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QListWidget,

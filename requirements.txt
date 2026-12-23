@@ -10,3 +10,4 @@ pyloudnorm
 nara_wpe
 librosa
 mutagen
+numba

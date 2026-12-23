@@ -10,16 +10,24 @@ A layer can be widened (side gain), and it rises toward the lead's level whereve
 quiet, such as a soundboard between songs, where the crowd and the room are all there is to
 hear. It rises over LAYER_RISE_ATTACK_S and drops back fast (LAYER_RISE_RELEASE_S) when the
 lead comes back, so the lead always stays in front.
+
+A layer in "room" mode goes around a dry lead instead of under it (core/room_layer.py): to the sides,
+a little late, with a small hall under everything.
 """
 import numpy as np
 from scipy import signal
 from scipy.ndimage import uniform_filter1d
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import analyze_loudness, stage_reference_match, working_file
+from aud_2_sbd.core import analyze_loudness, room_layer, stage_reference_match, working_file
 
 
-def overlap_excerpt(a, wa, b, wb, sr, windows=20, win_s=30.0):
+def is_room(source):
+    lay = source.get("layer") or {}
+    return bool(lay.get("enabled")) and lay.get("mode") == "room"
+
+
+def overlap_excerpt(a, wa, b, wb, sr, windows=16, win_s=20.0):
     """Up to `windows` stretches of win_s seconds where both sources have audio, concatenated."""
     n = int(win_s * sr)
     total = a.shape[0]
@@ -62,8 +70,12 @@ def prepare(sources, sr):
         matched = np.stack([signal.oaconvolve(xb[:, c], taps, mode="same") for c in range(xb.shape[1])], axis=1)
         la = analyze_loudness.integrated_lufs(xa, sr)
         s["lead_gain"] = 10 ** ((la - analyze_loudness.integrated_lufs(matched, sr)) / 20)
-        layered = signal.sosfilt(s["layer_sos"], xb, axis=0) if s["layer_sos"] is not None else xb
-        level = float(lay.get("level_db", constants.LAYER_LEVEL_DB))
+        if is_room(s):
+            layered = room_layer.treat(xb, sr)
+            level = float(lay.get("room_db", constants.ROOM_LEVEL_DB))
+        else:
+            layered = signal.sosfilt(s["layer_sos"], xb, axis=0) if s["layer_sos"] is not None else xb
+            level = float(lay.get("level_db", constants.LAYER_LEVEL_DB))
         s["layer_gain"] = 10 ** ((la + level - analyze_loudness.integrated_lufs(layered, sr)) / 20)
     master["music_db"] = _music_level(master["audio"], master["weight"], sr)
     return sources
@@ -151,6 +163,9 @@ def blend(sources, sr, out_path, settings, progress=None, chunk_s=30.0):
     fade = int(constants.GAP_FILL_FADE_S * sr)
     fir_len = max((len(s["match_fir"]) for s in sources if s.get("match_fir") is not None), default=1)
     margin = fade + fir_len
+    room = any(is_room(s) for s in sources[1:])
+    if room:
+        margin = max(margin, int(room_layer.CONTEXT_S * sr))
     chunk = int(chunk_s * sr)
     gap_ranges = settings.get("gap_ranges", [])
     xo = settings.get("crossover", {})
@@ -171,13 +186,17 @@ def blend(sources, sr, out_path, settings, progress=None, chunk_s=30.0):
                                    for c in range(channels)], axis=1) * s["lead_gain"]
             else:
                 lead_x = x * s.get("lead_gain", 1.0)
-            leads.append(lead_x)
+            leads.append(room_layer.open_lead(lead_x, sr) if room and k == 0 else lead_x)
             if k > 0 and s.get("layer", {}).get("enabled", False):
                 # the layer's delay nudge happens here, so warped sources (and Adjusted outputs) stay
                 # exactly on the master's clock
-                d = int(round(float(s["layer"].get("delay_ms", constants.LAYER_DELAY_MS)) / 1000 * sr))
+                late = constants.ROOM_DELAY_MS if is_room(s) else float(s["layer"].get("delay_ms", constants.LAYER_DELAY_MS))
+                d = int(round(late / 1000 * sr))
                 lx = _shifted(s["audio"], a, b, d)
                 lw = _shifted(s["weight"], a, b, d)[:, 0]
+                if is_room(s):
+                    layers.append((room_layer.treat(lx, sr) * s["layer_gain"], lw > 0.5))
+                    continue
                 lx = signal.sosfilt(s["layer_sos"], lx, axis=0) if s.get("layer_sos") is not None else lx
                 lx = widen(lx, float(s["layer"].get("width", constants.LAYER_WIDTH)))
                 layers.append((lx * s["layer_gain"], lw > 0.5))
@@ -202,7 +221,8 @@ def blend(sources, sr, out_path, settings, progress=None, chunk_s=30.0):
                     continue
                 lx, lcov = layers[k]
                 under = sum(lead_share[j] for j in range(len(sources)) if j != k)
-                rise_db = float(sources[k]["layer"].get("rise_db", constants.LAYER_RISE_DB))
+                rise_db = constants.ROOM_SWELL_DB if is_room(sources[k]) else \
+                    float(sources[k]["layer"].get("rise_db", constants.LAYER_RISE_DB))
                 g = ramp(lcov, fade) * np.clip(under, 0, 1)
                 if rise_db > 0:
                     g = g * 10 ** (rise_weight(front, sr, music_db) * rise_db / 20)

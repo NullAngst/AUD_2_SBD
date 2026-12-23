@@ -14,6 +14,9 @@ steps and stays stepped: an edit in either recording, or audio lost at a file jo
 then placed exactly: by a blank in the recording that was cut if there is one, else by a file
 join, else where the before-cut and after-cut alignments trade places.
 
+Crowd between songs matches nothing when two people stood in different spots, so windows over crowd
+(core/stretch_class.py) take no part in finding edits and do not count against the lineup.
+
 Maps are lists of segments, each a pair of arrays: source time t -> timeline time u, rising.
 """
 import numpy as np
@@ -322,6 +325,15 @@ def locate_cut(ref, mov, seg_a, seg_b, mov_joins=()):
 
 # ---------------------------------------------------------------- whole job
 
+def music_rows(rows, win_s, stretch):
+    """The rows whose window sits over music, for the step tests. All of them when there is no stretch
+    map, or when so little music is left that the tests would have nothing to go on."""
+    if stretch is None or not len(rows):
+        return rows
+    keep = np.array([stretch.is_music(u - win_s / 2, win_s) for u in rows[:, 1]])
+    return rows[keep] if keep.sum() >= 4 * MIN_SEGMENT_POINTS else rows
+
+
 def _segments_with_cuts(ref, mov, segs_pts, mov_joins):
     segs = [smooth(s) for s in segs_pts]
     cuts = [locate_cut(ref, mov, segs[i], segs[i + 1], mov_joins) for i in range(len(segs) - 1)]
@@ -385,10 +397,10 @@ def confirm_cuts(ref, mov, rows, segs, spans, cuts, mov_joins, t_lo, t_hi):
     return segs, spans, cuts
 
 
-def align(ref, mov, runs, mov_joins=(), progress=None):
+def align(ref, mov, runs, mov_joins=(), progress=None, stretch=None):
     """Full alignment. ref: timeline audio, mov: the source's audio, mono at SPECTRAL_SR. runs: the
-    placement. mov_joins: source times of the source's own file joins. Returns (segs, spans, cuts,
-    rows of the last pass)."""
+    placement. mov_joins: source times of the source's own file joins. stretch: the timeline's
+    stretch_class.StretchMap, if there is one. Returns (segs, spans, cuts, rows of the last pass)."""
     init = from_runs(runs)
     t_lo = min(t[0] for t, _ in init)
     t_hi = max(t[-1] for t, _ in init)
@@ -396,7 +408,7 @@ def align(ref, mov, runs, mov_joins=(), progress=None):
     segs, spans, cuts, rows = init, None, [], np.zeros((0, 3))
     for k, (win, search, hop) in enumerate(FIND_PASSES):
         rows = measure(ref, mov, segs, win, search, hop, spans)
-        pts = split_segments(rows, mov_joins)
+        pts = split_segments(music_rows(rows, win, stretch), mov_joins)
         if not pts:
             break
         segs, cuts = _segments_with_cuts(ref, mov, pts, mov_joins)
@@ -416,7 +428,8 @@ def align(ref, mov, runs, mov_joins=(), progress=None):
         spans = _spans(segs, cuts, t_lo, t_hi)
         if progress:
             progress((k + 1) / total)
-    segs, spans, cuts = confirm_cuts(ref, mov, rows, segs, spans, cuts, mov_joins, t_lo, t_hi)
+    segs, spans, cuts = confirm_cuts(ref, mov, music_rows(rows, REFINE_PASSES[-1][0], stretch), segs, spans, cuts,
+                                     mov_joins, t_lo, t_hi)
     return segs, spans, cuts, rows
 
 
@@ -436,8 +449,10 @@ def to_runs(segs, spans, file_starts, file_lengths, grid_s=constants.WARP_SEGMEN
     return runs
 
 
-def confidence(rows, segs, spans, tol=0.005):
-    """Share of the last pass's windows that locked and agree with the final map within tol."""
+def confidence(rows, segs, spans, tol=0.005, stretch=None):
+    """Share of the last pass's windows that locked and agree with the final map within tol. With a
+    stretch map, only windows over music count."""
+    rows = music_rows(rows, REFINE_PASSES[-1][0], stretch)
     if not len(rows):
         return 0.0
     good = 0

@@ -1,9 +1,9 @@
 """How one recording's timing runs against the timeline over the whole show.
 
 The line is the measured offset with the overall straight line taken out and each edit's jump
-taken out too, so it shows tape speed wander alone on its own scale: slow curves mean the speed
+taken out too, so it shows the speed's wander alone on its own scale: slow curves mean the speed
 wandered, flat means steady. Edits and join losses are dashed lines labeled with how much of
-the show they lose."""
+the show they lose. Crowd between songs is shaded: nothing there can match, so nothing is drawn."""
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QPainter, QPainterPath, QPen
@@ -68,7 +68,8 @@ class DriftView(QWidget):
             p.end()
             return
         u0, u1 = good[:, 0].min(), good[:, 0].max()
-        vals = [v for s in series if s for v in [s[1]]]
+        crowd = self.drift.get("crowd") or []
+        vals = [s[1] for s in series if s and not any(a <= s[0] <= b for a, b in crowd)] or [0.0]
         lim = max(0.01, float(np.percentile(np.abs(vals), 99)) * 1.2)
 
         def X(u):
@@ -77,6 +78,10 @@ class DriftView(QWidget):
         def Y(v):
             return h / 2 - max(-lim, min(lim, v)) / lim * (h / 2 - 16)
 
+        for a, b in self.drift.get("crowd") or []:
+            if b > u0 and a < u1:
+                xa, xb = X(max(a, u0)), X(min(b, u1))
+                p.fillRect(int(xa), 0, max(int(xb - xa), 1), h, c["grid"])
         p.setPen(QPen(c["grid"], 1))
         p.drawLine(0, int(h / 2), w, int(h / 2))
         p.setPen(QPen(c["text"]))
@@ -97,7 +102,7 @@ class DriftView(QWidget):
                 p.drawText(int(x) + 3, 24 + 14 * (row % 3), f"-{miss:.1f} s" if miss >= 1 else f"-{miss * 1000:.0f} ms")
         path, start = QPainterPath(), True
         for s in series:
-            if s is None:
+            if s is None or any(a <= s[0] <= b for a, b in self.drift.get("crowd") or []):
                 start = True
                 continue
             pt = QPointF(X(s[0]), Y(s[1]))

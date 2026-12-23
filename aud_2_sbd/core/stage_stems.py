@@ -13,7 +13,7 @@ import soundfile as sf
 import soxr
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import demucs_external, render_chunks, working_file
+from aud_2_sbd.core import demucs_external, render_chunks, room_layer, working_file
 from aud_2_sbd.core.stage_spec import Param, StageSpec
 
 SPEC = StageSpec(
@@ -66,26 +66,67 @@ def gains(params):
     return {s: 10 ** (float(params.get(f"{s}_db", 0.0)) / 20) for s in constants.DEMUCS_STEMS}
 
 
-def process(block, sr, params, ctx):
+def _separate(block, sr, name):
+    """(stems at the model's rate as {name: (channels, frames)}, that rate, frames in)."""
     import torch
     from demucs.apply import apply_model
-    model = _model(params.get("model", "htdemucs"))
+    model = _model(name)
     x = np.asarray(block, dtype=np.float32)
     msr = model.samplerate
     y = soxr.resample(x, sr, msr, quality="HQ") if sr != msr else x
     with torch.no_grad():
         out = apply_model(model, torch.from_numpy(y.T.copy())[None], device="cpu", shifts=1, split=True,
                           overlap=0.25, progress=False)[0].numpy()
-    g = gains(params)
-    mix = np.zeros_like(y.T)
-    for i, name in enumerate(model.sources):
-        mix += out[i] * g.get(name, 1.0)
-    mix = mix.T
+    return dict(zip(model.sources, out)), msr
+
+
+def _back(y, msr, sr, frames):
+    y = y.T
     if sr != msr:
-        mix = soxr.resample(mix, msr, sr, quality="HQ")
-    if len(mix) < len(x):
-        mix = np.pad(mix, ((0, len(x) - len(mix)), (0, 0)))
-    return mix[:len(x)].astype(np.float32)
+        y = soxr.resample(y, msr, sr, quality="HQ")
+    if len(y) < frames:
+        y = np.pad(y, ((0, frames - len(y)), (0, 0)))
+    return y[:frames].astype(np.float32)
+
+
+def process(block, sr, params, ctx):
+    stems, msr = _separate(block, sr, params.get("model", "htdemucs"))
+    g = gains(params)
+    return _back(sum(v * g.get(k, 1.0) for k, v in stems.items()), msr, sr, len(block))
+
+
+def process_centre_vocal(block, sr, params, ctx):
+    """The block with its lead vocal turned down in the centre only (core/room_layer.py)."""
+    stems, msr = _separate(block, sr, params.get("model", "htdemucs"))
+    vocal = _back(stems["vocals"], msr, sr, len(block))
+    return room_layer.lower_centre(np.asarray(block, dtype=np.float32), vocal, params.get("db", constants.ROOM_VOCAL_DB))
+
+
+def lower_centre_vocal(in_path, out_path, sr, demucs_cfg=None, progress=None):
+    """A whole recording with the singer in the centre turned down, for a room layer from another night.
+    Slow: it separates the vocal from all of it."""
+    model = (demucs_cfg or {}).get("model", "htdemucs")
+    if (demucs_cfg or {}).get("mode") == "external" and demucs_cfg.get("command"):
+        src = working_file.open_read(in_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            stems = _external_stems(src, sr, model, demucs_cfg, tmp, progress)
+            out, tmp_path = working_file.create(out_path, src.shape[0], 2)
+            with sf.SoundFile(stems["vocals"]) as f:
+                resampler = soxr.ResampleStream(f.samplerate, sr, 2, dtype="float32", quality="HQ") if f.samplerate != sr else None
+                pos = 0
+                while pos < src.shape[0]:
+                    v = f.read(1 << 20, dtype="float32", always_2d=True)
+                    last = len(v) < (1 << 20)
+                    v = resampler.resample_chunk(v, last=last) if resampler else v
+                    n = min(len(v), src.shape[0] - pos)
+                    out[pos:pos + n] = room_layer.lower_centre(np.asarray(src[pos:pos + n]), v[:n])
+                    pos += n
+                    if last:
+                        break
+                out[pos:] = src[pos:]
+            return working_file.finish(out, tmp_path, out_path)
+    return render_chunks.render(__name__, "process_centre_vocal", in_path, out_path, sr, {"model": model}, {}, progress,
+                                None, chunk_s=60.0, margin_s=5.0, workers=1)
 
 
 def render(in_path, out_path, sr, params, ctx=None, progress=None, first=None):
@@ -97,19 +138,24 @@ def render(in_path, out_path, sr, params, ctx=None, progress=None, first=None):
                                 chunk_s=60.0, margin_s=5.0, workers=1)
 
 
+def _external_stems(src, sr, model, cfg, tmp, progress):
+    """{stem: wav path} from the user's own Demucs."""
+    wav = Path(tmp) / "stage_input.wav"
+    with sf.SoundFile(wav, "w", sr, src.shape[1], subtype="FLOAT") as f:
+        for _, block in working_file.iter_blocks(src, 1 << 20):
+            f.write(block)
+    if progress:
+        progress(0.1)
+    stems = demucs_external.separate(cfg["command"], cfg.get("env", ""), model, wav, Path(tmp) / "out")
+    if progress:
+        progress(0.8)
+    return stems
+
+
 def _render_external(in_path, out_path, sr, params, cfg, progress):
     src = working_file.open_read(in_path)
     with tempfile.TemporaryDirectory() as tmp:
-        wav = Path(tmp) / "stage_input.wav"
-        with sf.SoundFile(wav, "w", sr, src.shape[1], subtype="FLOAT") as f:
-            for _, block in working_file.iter_blocks(src, 1 << 20):
-                f.write(block)
-        if progress:
-            progress(0.1)
-        stems = demucs_external.separate(cfg["command"], cfg.get("env", ""), params.get("model", "htdemucs"),
-                                         wav, Path(tmp) / "out")
-        if progress:
-            progress(0.8)
+        stems = _external_stems(src, sr, params.get("model", "htdemucs"), cfg, tmp, progress)
         g = gains(params)
         arr, tmp_path = working_file.create(out_path, src.shape[0], src.shape[1])
         arr[:] = 0.0

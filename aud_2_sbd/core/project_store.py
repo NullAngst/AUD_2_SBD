@@ -36,6 +36,12 @@ def new_source(source_id, source_type="AUD"):
         "files": [],
         "import_mode": "join",       # join or tracks
         "preset": "",
+        "label": "",                 # what it is, in the user's own words; "type" is what the rules go by
+        "note": "",
+        "show_date": "",
+        "other_show": False,         # a different performance: its songs are matched one by one
+        "finished": False,           # somebody's mastered release, not a raw recording
+        "edits": [],
         "repair": {},
         "confirmed": source_id == 1,
         "placements": [],
@@ -65,7 +71,14 @@ def new_project(name):
         "splits_enabled": False,
         "tags": {"artist": "", "album": "", "date": "", "venue": "", "location": "", "source": "",
                  "lineage": "", "taper": "", "transfer": "", "notes": ""},
-        "info": {"auto_lineage": True, "auto_stages": True},
+        "extra_tags": {},
+        "artwork": {"front": "", "back": "", "labels": [], "extra": []},
+        "discs": {"enabled": False, "limit": next(iter(constants.CD_LIMITS_S)), "breaks": None, "fades": True,
+                  "images": False},
+        "replay_gain": True,
+        "chapters": False,
+        "shape": {"level": False, "tone": True, "pseudo": False},
+        "info": {"auto_lineage": True, "auto_stages": True, "coverage_comment": False},
         "exports": [],
         "noise_profile": None,
         "loop": None,
@@ -95,6 +108,9 @@ def load(project_folder):
     for src in data["sources"]:
         for key, value in new_source(src.get("id", 1)).items():
             src.setdefault(key, copy.deepcopy(value))
+        declip = src["repair"].get("declip")
+        if declip and "method" not in declip:
+            declip["method"] = "Model"          # the only method there was before 1.3.0
     return data
 
 

@@ -97,5 +97,5 @@ def title_from_record(record):
     if tags.get("title"):
         return tags["title"]
     stem = Path(record["original"]).stem
-    stem = re.sub(r"^\d+[ ._-]+", "", stem)
+    stem = re.sub(r"^(d\d+[ _.-]?t\d+|\d+)[ ._-]+", "", stem, flags=re.IGNORECASE)
     return stem.replace("_", " ").strip() or stem

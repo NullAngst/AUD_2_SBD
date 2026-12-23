@@ -14,6 +14,24 @@ def add_slot(project, source_type="AUD"):
     return src
 
 
+TYPE_OF_LABEL = (("AUD-BOARD", "AUD"), ("AUD", "AUD"), ("SBD", "SBD"), ("SOUNDBOARD", "SBD"), ("PRO", "SBD"), ("FM", "SBD"),
+                 ("IEM", "SBD"), ("IN-EAR", "SBD"), ("VIDEO", "Video"))
+
+
+def type_of_label(label):
+    """The type the blend rules use for a free-text label: SBD, AUD, Video or Other."""
+    text = str(label or "").upper().strip()
+    return next((t for start, t in TYPE_OF_LABEL if text.startswith(start)), "Other")
+
+
+def set_label(source, label):
+    """Free text for the report; the type follows it, and with a new type the layer's default."""
+    source["label"] = str(label).strip()
+    kind = type_of_label(label)
+    if kind != source.get("type"):
+        set_type(source, kind)
+
+
 def set_type(source, source_type):
     if source_type not in constants.SOURCE_TYPES:
         raise ValueError(source_type)

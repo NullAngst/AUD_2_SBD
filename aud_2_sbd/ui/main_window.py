@@ -2,7 +2,9 @@
 per step, Back and Next at the bottom.
 
 Owns the project, the jobs, playback and undo; the pages draw and emit what the user did. Clean up
-and Tracks play what is heard: the repair output, or the built blend for several recordings.
+and Tracks play what is heard: the repair output, or the built blend for several recordings, with the
+per-track shaping on it. What belongs to one feature sits in its own part: window_recordings.py,
+window_set.py and window_tracks.py.
 """
 import copy
 import time
@@ -15,14 +17,14 @@ from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMa
                              QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import (analyze_bands, app_settings, demucs_external, eq_response, export_render, goal_controls,
-                            live_chain, original_copy, presets, project_store, repair_cache, source_slots,
+from aud_2_sbd.core import (analyze_bands, app_settings, cache_manager, demucs_external, eq_response, export_render, goal_controls,
+                            live_chain, original_copy, presets, project_store, repair_cache, safe_filename, source_slots,
                             speed_estimate, split_markers, stage_azimuth, stage_graphic_eq, stage_param_eq,
                             stage_problem_bands, stage_reference_match, stage_registry, stage_stems, waveform_pyramid,
                             working_file)
 from aud_2_sbd.core.undo_history import UndoHistory
-from aud_2_sbd.jobs import analyze_job, export_job, import_job, job_runner, lineup_job, matrix_job, playback_engine
-from aud_2_sbd.jobs import repair_job, template_job
+from aud_2_sbd.jobs import analyze_job, card_job, export_job, import_job, job_runner, lineup_job, matrix_job
+from aud_2_sbd.jobs import playback_engine, repair_job, set_job, shape_job, template_job
 from aud_2_sbd.ui import themes
 from aud_2_sbd.ui.add_files_dialog import AddFilesDialog
 from aud_2_sbd.ui.analyze_dialog import AnalyzeDialog
@@ -36,6 +38,9 @@ from aud_2_sbd.ui.page_tracks import TracksPage
 from aud_2_sbd.ui.paste_titles_dialog import PasteTitlesDialog
 from aud_2_sbd.ui.preferences_dialog import PreferencesDialog
 from aud_2_sbd.ui.step_bar import STEPS, StepBar
+from aud_2_sbd.ui.window_recordings import RecordingsPart
+from aud_2_sbd.ui.window_set import SetPart
+from aud_2_sbd.ui.window_tracks import TracksPart
 
 ADD, LINEUP, CLEANUP, TRACKS, EXPORT = range(5)
 
@@ -48,7 +53,7 @@ class Bridge(QObject):
     pyramid = pyqtSignal(str, object)        # audio path, Pyramid
 
 
-class MainWindow(QMainWindow):
+class MainWindow(RecordingsPart, SetPart, TracksPart, QMainWindow):
     def __init__(self, app):
         super().__init__()
         self.app = app
@@ -69,6 +74,8 @@ class MainWindow(QMainWindow):
         self.current_source = 1
         self.delta = None
         self.job = None
+        self.queue = []                      # jobs that wait for the running one: (name, fn, label, on_done)
+        self.shaped = None                   # (audio it was made from, audio with the per-track shaping)
         self.on_done = {}
         self.reference_firs = {}
         self.pyramids = {}
@@ -127,6 +134,10 @@ class MainWindow(QMainWindow):
         self.add_page.start.connect(self._start_project)
         self.add_page.add_disc.connect(self.add_files)
         self.add_page.add_recording.connect(self.add_recording)
+        self.add_page.edited.connect(self._recording_edited)
+        self.add_page.repairs.connect(self._repairs)
+        self.add_page.songs.connect(self._songs)
+        self.add_page.pitch.connect(self._pitch)
         self.lineup_page = LineupPage()
         self.lineup_page.auto_lineup.connect(self.auto_lineup)
         self.lineup_page.build_blend.connect(self.build_blend)
@@ -134,6 +145,14 @@ class MainWindow(QMainWindow):
         self.lineup_page.play_at.connect(self._play_at)
         self.lineup_page.steady_changed.connect(self._steady_changed)
         self.lineup_page.layer_changed.connect(self._layer_changed)
+        self.lineup_page.layer_mode.connect(self._layer_mode)
+        sp = self.lineup_page.set_panel
+        sp.measure.connect(self._match_songs)
+        sp.changed.connect(self._set_changed)
+        sp.songs.connect(self._songs)
+        sp.renames.connect(self._renames)
+        sp.pair_by_hand.connect(self._pair_by_hand)
+        sp.measure_again.connect(self._match_again)
         self.cleanup_page = CleanupPage()
         cp = self.cleanup_page
         cp.suggest.clicked.connect(self.suggest)
@@ -142,6 +161,8 @@ class MainWindow(QMainWindow):
         cp.eq.parametric.band_changed.connect(self._eq_band_changed)
         cp.eq.parametric.add_band.connect(lambda: self._eq_added(1000.0, 0.0))
         cp.eq.flat.clicked.connect(self._eq_flat)
+        cp.eq.release.changed.connect(self._release_eq_changed)
+        cp.eq.release.measure.connect(self._measure_release_eq)
         graph = cp.eq.parametric.graph
         graph.dark = self.dark
         graph.band_dragged.connect(self._eq_dragged)
@@ -163,6 +184,12 @@ class MainWindow(QMainWindow):
         tp.hear_split.connect(lambda t: self.play_span(max(t - 3.0, 0.0), 6.0))
         tp.paste_titles.connect(self._paste_titles)
         tp.splits_toggled.connect(self._splits_toggled)
+        tp.load_points.connect(self._load_points)
+        tp.trim_start.connect(self._trim_start)
+        tp.repairs.connect(self._repairs_from_tracks)
+        tp.details.connect(self._track_details)
+        tp.flag_changed.connect(self._track_flag)
+        tp.shape_changed.connect(self._shape_changed)
         for listen in (cp.listen, tp.listen):
             listen.play_pause.connect(self.play_pause)
             listen.loop_toggled.connect(self._loop_toggled)
@@ -176,6 +203,7 @@ class MainWindow(QMainWindow):
         self.export_page.play_from.connect(self.play_span)
         self.export_page.stop_playback.connect(lambda: (self.engine.pause(), setattr(self, "stop_at", None)))
         self.export_page.export.connect(self.export)
+        self.export_page.check_loudness.connect(self._check_loudness)
         for p in (self.add_page, self.lineup_page, self.cleanup_page, self.tracks_page, self.export_page):
             self.pages.addWidget(p)
         root.addWidget(self.pages, 1)
@@ -259,9 +287,14 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ jobs
     def run_job(self, name, fn, label, on_done=None):
+        """Start a job, or put it in line behind the one that is running. One job of a kind at a time."""
         if self.job is not None:
-            QMessageBox.information(self, constants.APP_NAME, "Wait for the current job to finish, or cancel it.")
-            return False
+            if name == self.job[0] or name in [q[0] for q in self.queue]:
+                QMessageBox.information(self, constants.APP_NAME, "That is already running or in line. Cancel stops it.")
+                return False
+            self.queue.append((name, fn, label, on_done))
+            self.status_label.setText(f"{label}: waiting for the running job to finish.")
+            return True
         ctx = job_runner.JobContext(on_progress=self.bridge.progress.emit, on_status=self.bridge.status.emit)
         self.job = (name, ctx)
         if on_done:
@@ -269,10 +302,15 @@ class MainWindow(QMainWindow):
         self.status_label.setText(label)
         self.progress.setValue(0)
         job_runner.start(fn, ctx, on_done=lambda r: self.bridge.done.emit(name, r),
-                         on_error=lambda msg: self.bridge.error.emit(name, msg))
+                         on_error=lambda msg: self.bridge.error.emit(name, msg), name=label, heavy=True)
         return True
 
+    def _next_in_line(self):
+        if self.job is None and self.queue:
+            self.run_job(*self.queue.pop(0))
+
     def _cancel_job(self):
+        self.queue.clear()
         if self.job:
             self.job[1].cancel()
 
@@ -283,6 +321,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"{name} stopped: {msg}")
         if msg != "Cancelled":
             QMessageBox.warning(self, constants.APP_NAME, f"{name} failed:\n{msg}")
+        self._next_in_line()
 
     def _job_done(self, name, result):
         self.job = None
@@ -293,6 +332,7 @@ class MainWindow(QMainWindow):
         if self.repair_timer.property("pending"):
             self.repair_timer.setProperty("pending", False)
             self.repair_timer.start(50)
+        self._next_in_line()
 
     # ------------------------------------------------------------------ steps
     def _multi(self):
@@ -321,7 +361,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Add audio", problem)
             return
         if self.step == LINEUP and not self._blend_ready():
-            if any(not s.get("runs") for s in self.project["sources"][1:]):
+            if set_job.is_set(self.project):
+                self.build_set()
+            elif any(not s.get("runs") for s in self.project["sources"][1:]):
                 self.auto_lineup()
             else:
                 self.build_blend()
@@ -341,10 +383,13 @@ class MainWindow(QMainWindow):
         self.step = step
         self.pages.setCurrentIndex(step)
         if step == LINEUP:
-            self.lineup_page.set_project(self.project, self._blend_ready())
+            self._show_lineup()
         elif step in (CLEANUP, TRACKS):
             self._show_result()
             self._refresh_tracks()
+            self._refresh_shape()
+            if step == TRACKS:
+                self._suggest_trim()
             QTimer.singleShot(0, lambda: self._timeline().zoom_to_fit())
         elif step == EXPORT:
             sr = self.project["sample_rate"]
@@ -371,14 +416,14 @@ class MainWindow(QMainWindow):
         elif self.step == EXPORT:
             self.next.setText(self.export_page.label)
         elif self.step == LINEUP and not self._blend_ready():
-            self.next.setText("Line up and build the blend")
+            self.next.setText("Put the set together" if set_job.is_set(self.project) else "Line up and build the blend")
         else:
             self.next.setText(f"Next: {STEPS[self._next_step()]}")
 
     # ------------------------------------------------------------------ project lifecycle
     def new_project(self):
         self.stop()
-        self.project, self.folder, self.repair_result = None, None, None
+        self.project, self.folder, self.repair_result, self.shaped = None, None, None, None
         self.project_label.setText("No project open")
         self.add_page.new_project()
         self._go(ADD)
@@ -390,9 +435,12 @@ class MainWindow(QMainWindow):
             self._open(folder)
             return
         project = project_store.new_project(name)
-        project["sources"][0]["type"] = recordings[0]["type"]
-        for rec in recordings[1:]:
-            source_slots.add_slot(project, rec["type"])
+        for i, rec in enumerate(recordings):
+            src = project["sources"][0] if i == 0 else source_slots.add_slot(project, source_slots.type_of_label(rec["label"]))
+            source_slots.set_label(src, rec["label"])
+            src["other_show"] = bool(i and rec.get("other_show"))
+            if i:
+                src["preset"] = rec.get("preset") or ""
         if len(recordings) > 1:
             project["matrix"] = True
         if recordings[0].get("preset") in presets.BUILT_IN:
@@ -400,19 +448,25 @@ class MainWindow(QMainWindow):
             project["sources"][0]["preset"] = recordings[0]["preset"]
         project_store.save(folder, project)
         self.folder, self.project = folder, project
+        cache_manager.remember(project_store.cache_dir(folder), folder)
 
         def work(ctx):
-            n = len(recordings)
+            n = len(recordings) + 0.3
             for i, rec in enumerate(recordings, start=1):
                 sub = job_runner.JobContext(on_progress=lambda f, i=i: ctx.progress((i - 1 + f) / n),
                                             on_status=ctx.status)
                 sub._cancel = ctx._cancel
-                import_job.run(sub, folder, project, i, rec["paths"], rec["mode"] if i == 1 else "join")
+                import_job.run(sub, folder, project, i, rec["paths"], rec["mode"])
+            card_job.run(matrix_job._Sub(ctx, ctx.sub(len(recordings) / n, 0.3 / n)), folder, project)
         self.run_job("import", work, "Importing")
 
     def _done_import(self, _):
         self._after_open()
         self._go(LINEUP if self._multi() else CLEANUP)
+        self._suggest_lead()
+        if cache_manager.is_low():
+            self.status_label.setText(f"Only {cache_manager.free_gb():.0f} GB free on this disk. Settings shows what other projects' "
+                                      "working files take.")
 
     def add_files(self, source_id=None):
         """More files for a recording already in the project: CD 2 of a set, a second tape."""
@@ -449,17 +503,19 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         files = media_in(paths)
-        kinds = ["Audience recording", "Soundboard", "Video", "Other"]
-        kind, ok = QInputDialog.getItem(self, "Add another recording", "What is it?", kinds, 0, False)
-        if not ok:
+        answer = self._ask_recording()
+        if answer is None:
             return
         self.undo.record(self.project)
-        src = source_slots.add_slot(self.project, {"Audience recording": "AUD", "Soundboard": "SBD",
-                                                   "Video": "Video", "Other": "Other"}[kind])
+        src = source_slots.add_slot(self.project, source_slots.type_of_label(answer[0]))
+        source_slots.set_label(src, answer[0])
+        src["other_show"] = answer[1]
         self.project["matrix"] = True
+        self.project["matrix_settings"]["stale"] = True
+        mode = "tracks" if len(files) > 4 else "join"          # that many files are songs, not sets or tape sides
         project_store.save(self.folder, self.project)
         folder, project, sid = self.folder, self.project, src["id"]
-        self.run_job("add_files", lambda ctx: import_job.run(ctx, folder, project, sid, files, "join"),
+        self.run_job("add_files", lambda ctx: import_job.run(ctx, folder, project, sid, files, mode),
                      f"Importing Recording {sid}")
 
     def open_project(self):
@@ -474,6 +530,7 @@ class MainWindow(QMainWindow):
         self.stop()
         self.folder = Path(folder)
         self.project = project_store.load(folder)
+        cache_manager.remember(project_store.cache_dir(folder), folder)
         bad = []
         for s in self.project["sources"]:
             sf = project_store.source_folder(folder, self.project, s["id"])
@@ -532,7 +589,7 @@ class MainWindow(QMainWindow):
     def _done_template(self, out):
         project_store.save(self.folder, self.project)
         self._after_open()
-        self.lineup_page.set_project(self.project, bool(out.get("output")))
+        self._show_lineup()
         self._refresh_steps()
         n = len(out.get("rechecked") or [])
         self.status_label.setText("Template applied" + (f"; {n} recording(s) lined up again" if n else "") + ".")
@@ -556,6 +613,7 @@ class MainWindow(QMainWindow):
         self.project_label.setText(self.project["name"])
         self.undo = UndoHistory()
         self.pyramids = {}
+        self.shaped = None
         self.current_source = 1
         cp = self.cleanup_page
         cp.chain.chain_list.set_sources(self.project["sources"], self.project.get("matrix"))
@@ -563,6 +621,7 @@ class MainWindow(QMainWindow):
         self._rebuild_chain()
         self._refresh_cleanup_controls()
         self._refresh_tracks()
+        self._refresh_release_eq()
         self._render_repair()
 
     def _refresh_chain_list(self, statuses=None):
@@ -591,8 +650,12 @@ class MainWindow(QMainWindow):
         first = self.engine.pos if self.engine.length else None
         sid = self.current_source if project.get("matrix") else 1
         self._preview()
-        self.run_job("repair", lambda ctx: (sid, repair_job.run(ctx, folder, project, sid, settings, first)),
-                     "Rendering")
+        def work(ctx):
+            res = repair_job.run(matrix_job._Sub(ctx, ctx.sub(0.0, 0.85)), folder, project, sid, settings, first)
+            base = matrix_job.output_path(project) if project.get("matrix") else res["output"]
+            shaped = shape_job.run(matrix_job._Sub(ctx, ctx.sub(0.85, 0.15)), folder, project, base) if base else None
+            return sid, res, (base, shaped), project.get("shape_report")
+        self.run_job("repair", work, "Rendering")
 
     def _preview(self):
         """Loop region (or 30 s at the playhead) through the repair stages in memory, heard right away."""
@@ -612,15 +675,26 @@ class MainWindow(QMainWindow):
         job_runner.start(work, job_runner.JobContext())
 
     def _done_repair(self, result):
-        _sid, res = result
+        _sid, res, shaped, rows = result
         self.repair_result = res
+        self.shaped = tuple(map(str, shaped)) if shaped[0] else None
+        self.project["shape_report"] = rows or []
         self._refresh_chain_list({k: "cached" for k in res["stages"]})
         self.status_label.setText("Ready.")
         if self.step in (CLEANUP, TRACKS):
             self._show_result()
+            self._refresh_shape()
         self._measure_bands_if_needed()
+        self._measure_cards_if_needed()
 
     def _result_path(self):
+        """What is heard: the finished audio with its per-track shaping, if there is any."""
+        base = self._base_path()
+        if base and self.shaped and self.shaped[0] == str(base) and Path(self.shaped[1]).exists():
+            return self.shaped[1]
+        return base
+
+    def _base_path(self):
         if self.project.get("matrix"):
             out = matrix_job.output_path(self.project)
             if out:
@@ -643,7 +717,7 @@ class MainWindow(QMainWindow):
     def _load_audio(self, path):
         sr = self.project["sample_rate"]
         processed = working_file.open_read(path)
-        original = working_file.open_read(import_job.working_path(project_store.cache_dir(self.folder), 1))
+        original = working_file.open_read(self._original_path())
         pos = self.engine.pos
         self.result_path = str(path)
         self.engine.set_sources(processed, original, sr)
@@ -700,22 +774,26 @@ class MainWindow(QMainWindow):
             sub = job_runner.JobContext(on_progress=lambda f: ctx.progress((len(todo) + f) / (len(todo) + 1)),
                                         on_status=ctx.status)
             sub._cancel = ctx._cancel
-            project["matrix_settings"].pop("stale", None)
-            return matrix_job.build(sub, folder, project, settings)["output"]
+            return self._build_output(sub, lambda c: matrix_job.build(c, folder, project, settings)["output"])
         self.run_job("blend", work, "Lining up across the whole show")
 
     def build_blend(self):
         folder, project, settings = self.folder, self.project, self.settings
 
-        def work(ctx):
-            project["matrix_settings"].pop("stale", None)
-            return matrix_job.build(ctx, folder, project, settings)["output"]
-        self.run_job("blend", work, "Building the blend")
+        if set_job.is_set(project):
+            self.build_set()
+            return
+        self.run_job("blend", lambda ctx: self._build_output(
+            ctx, lambda c: matrix_job.build(c, folder, project, settings)["output"]), "Building the blend")
 
     def _done_blend(self, out):
+        self.shaped = (str(out[0]), str(out[1]))
         project_store.save(self.folder, self.project)
-        self.status_label.setText("Lined up and blended. Clean up works on the blend.")
-        self.lineup_page.set_project(self.project, True)
+        is_set = set_job.is_set(self.project)
+        self.status_label.setText("The set is together. Clean up works on it." if is_set else
+                                  "Lined up and blended. Clean up works on the blend.")
+        self._show_lineup()
+        self._refresh_tracks()
         self._refresh_steps()
         if self.step == LINEUP:
             self._go(CLEANUP)
@@ -740,16 +818,26 @@ class MainWindow(QMainWindow):
             return
         self._begin_edit(("layer", key))
         for s in self.project["sources"][1:]:
-            s.setdefault("layer", {})[key] = float(value)
+            lay = s.setdefault("layer", {})
+            lay["room_db" if key == "level_db" and lay.get("mode") == "room" else key] = float(value)
         if final:
             self._end_edit()
             self._stale()
+
+    def _layer_mode(self, mode):
+        if not self.project:
+            return
+        self.undo.record(self.project)
+        for s in self.project["sources"][1:]:
+            s.setdefault("layer", {}).update(mode=mode, enabled=True)
+        self._stale()
+        self._show_lineup()
 
     def fix_by_hand(self, source_id):
         d = ManualLineupDialog(self, source_id)
         d.exec()
         self._stale()
-        self.lineup_page.set_project(self.project, self._blend_ready())
+        self._show_lineup()
         if self.result_path:
             self._show_result()
 
@@ -803,7 +891,9 @@ class MainWindow(QMainWindow):
         goals = self.project.get("goals") or {}
         custom = {k for k, v in goals.items() if goal_controls.is_custom(k, v, live, repair)}
         self.cleanup_page.goals.set_values(goals, custom)
-        self.cleanup_page.listen.note.setText("Changed: " + (goal_controls.summary(goals) or
+        eq_on = bool((live.get("release_eq") or {}).get("enabled"))
+        changed = ", ".join(x for x in (goal_controls.summary(goals), "release EQ" if eq_on else "") if x)
+        self.cleanup_page.listen.note.setText("Changed: " + (changed or
                                                              "nothing yet, so Cleaned sounds exactly like Original."))
         self.cleanup_page.eq.graphic.set_values(stage_registry.values(live, stage_graphic_eq))
         self._sync_eq_handles(self._eq_values())
@@ -1246,6 +1336,9 @@ class MainWindow(QMainWindow):
         split_markers.renumber(self.project["markers"])
         project_store.save(self.folder, self.project)
         self._refresh_tracks()
+        base = self._base_path()
+        if base and self.job is None and shape_job.settings(self.project)["level"]:
+            self._reshape()                      # the tracks changed, so their levels do too
         self._refresh_overlays()
         self._refresh_steps()
 
@@ -1282,8 +1375,9 @@ class MainWindow(QMainWindow):
             self._select_stage(self.current_stage)
         self._refresh_cleanup_controls()
         self._markers_changed()
+        self._refresh_release_eq()
         if self.step == LINEUP:
-            self.lineup_page.set_project(self.project, self._blend_ready())
+            self._show_lineup()
         else:
             self._schedule_repair()
 
@@ -1370,8 +1464,8 @@ class MainWindow(QMainWindow):
         project_store.save(self.folder, self.project)
         self._markers_changed()
         opts = form.values()
-        name = project_store.safe_name(opts["name"])
-        ext = ".flac" if opts["format"] == "FLAC" else ".wav"
+        name = safe_filename.clean(opts["name"])
+        ext = ".flac" if opts["format"] == "FLAC" or opts["discs"] else ".wav"
         clash = [p for p in (self.folder / f"{name}{ext}", self.folder / name, self.folder / f"{name}.txt") if p.exists()]
         if clash:
             answer = QMessageBox.question(self, "Export", f"{name} already exists. Overwrite it?\n"
@@ -1387,7 +1481,9 @@ class MainWindow(QMainWindow):
         self.run_job("export", lambda ctx: export_job.run(ctx, folder, project, settings, opts), "Exporting")
 
     def _done_export(self, written):
-        QMessageBox.information(self, "Export", "Written:\n" + "\n".join(str(p) for p in written))
+        shown = [str(p) for p in written[:14]] + ([f"and {len(written) - 14} more"] if len(written) > 14 else [])
+        QMessageBox.information(self, "Export", "Written:\n" + "\n".join(shown))
+        self._refresh_release_eq()
 
     # ------------------------------------------------------------------ presets and settings
     def _fill_presets(self):
@@ -1421,14 +1517,14 @@ class MainWindow(QMainWindow):
     def preferences(self):
         cache = project_store.cache_dir(self.folder) if self.folder else None
         size = repair_cache.size_bytes(cache) / 1e9 if cache else 0.0
-        d = PreferencesDialog(self.settings, playback_engine.list_devices(), size, self.ai_build, self)
+        d = PreferencesDialog(self.settings, playback_engine.list_devices(), size, self.ai_build, self, cache)
         d.clear_cache.connect(lambda: self._clear_cache(cache))
         d.test_demucs.connect(lambda cfg: self._test_demucs(cfg, d))
         if d.exec():
             d.apply_to(self.settings)
             app_settings.save(self.settings)
             self.dark = themes.apply(self.app, self.settings["theme"])
-            for w in (self.cleanup_page.eq.parametric.graph, self.cleanup_page.eq.graphic.curve,
+            for w in (self.cleanup_page.eq.parametric.graph, self.cleanup_page.eq.graphic.curve, self.cleanup_page.eq.release.curve,
                       self.lineup_page.drift):
                 w.dark = self.dark
                 w.update()

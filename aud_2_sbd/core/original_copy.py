@@ -33,7 +33,8 @@ def copy_original(src, dest_dir):
         info = ffmpeg_runner.audio_stream_info(dest)
         record = {"original": dest.name, "video_path": [str(p.resolve()) for p in src.parts], "kind": "video"}
         record.update({"sha256": sha256(dest), "sample_rate": info["sample_rate"], "channels": info["channels"],
-                       "duration": info["duration"], "tags": info["tags"]})
+                       "duration": info["duration"], "tags": info["tags"], "codec": info["codec"],
+                       "bit_rate": info["bit_rate"], "folder": Path(src.parts[0]).resolve().parent.name})
         return record
     src = Path(src)
     info = ffmpeg_runner.audio_stream_info(src)
@@ -50,6 +51,8 @@ def copy_original(src, dest_dir):
     record["sample_rate"] = info["sample_rate"]
     record["channels"] = info["channels"]
     record["duration"] = info["duration"]
+    record["codec"], record["bit_rate"] = info["codec"], info["bit_rate"]
+    record["folder"] = src.resolve().parent.name
     record["tags"] = info["tags"]
     return record
 

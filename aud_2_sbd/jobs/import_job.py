@@ -9,6 +9,7 @@ put, and they get their own disc number for the tags and the info file.
 """
 from pathlib import Path
 
+from aud_2_sbd import constants
 from aud_2_sbd.core import import_files, input_decode, join_files, project_store, split_markers, working_file
 
 
@@ -26,7 +27,11 @@ def run(ctx, project_folder, project, source_id, paths, mode="join"):
     cache.mkdir(parents=True, exist_ok=True)
 
     ctx.status("Copying originals")
+    known = {f.get("sha256"): f for f in src["files"]}      # rebuilding: the copies in the project come back in
     records = import_files.copy_all(paths, folder, progress=ctx.sub(0.0, 0.15))
+    for rec in records:
+        if (known.get(rec["sha256"]) or {}).get("folder"):
+            rec["folder"] = known[rec["sha256"]]["folder"]
     rate, channels = import_files.working_format(paths)
     if project.get("sample_rate"):
         rate = project["sample_rate"]
@@ -42,7 +47,8 @@ def run(ctx, project_folder, project, source_id, paths, mode="join"):
             p, part_path, rate, 2, from_video=rec["kind"] == "video", expected_seconds=rec["duration"],
             progress=ctx.sub(0.15 + 0.75 * i / len(paths), 0.75 / len(paths))))
     ctx.status("Joining")
-    joined, starts = join_files.join(parts, working_path(cache, source_id), 2)
+    _, starts, src["healed"] = join_files.join(parts, working_path(cache, source_id), 2, rate,
+                                               [r.get("codec") in constants.LOSSY_CODECS for r in records])
     for i, rec in enumerate(records):
         rec["start_frame"] = int(starts[i])
         rec["frames"] = int(parts[i].shape[0])
@@ -54,6 +60,7 @@ def run(ctx, project_folder, project, source_id, paths, mode="join"):
 
     src["files"] = records
     src["import_mode"] = mode
+    src.pop("card", None)
     if mode == "tracks" and source_id == 1:
         project["markers"] = []
         for rec in records:
@@ -90,7 +97,10 @@ def append(ctx, project_folder, project, source_id, paths, mode="join", disc=Non
             p, cache / f"decoded_s{source_id}_add{i}.npy", rate, 2, from_video=rec["kind"] == "video",
             expected_seconds=rec["duration"], progress=ctx.sub(0.15 + 0.7 * i / len(paths), 0.7 / len(paths))))
     ctx.status("Joining")
-    _, starts = join_files.join(parts, current, 2)
+    lossy = [r.get("codec") in constants.LOSSY_CODECS for r in [src["files"][-1]] + records]
+    _, starts, healed = join_files.join(parts, current, 2, rate, lossy)
+    src["healed"] = (src.get("healed") or 0) + healed
+    src.pop("card", None)               # measured again, with the new files in it
     for i, rec in enumerate(records, start=1):
         _, track = import_files.disc_track_from_name(rec["original"])
         rec["original"] = f"{sub}/{rec['original']}"

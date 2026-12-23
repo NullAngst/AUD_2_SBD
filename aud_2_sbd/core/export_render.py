@@ -1,11 +1,9 @@
-"""Render the live chain over a whole recording, offline, with latency compensated.
-
-Two passes when loudness is on: the first measures the chain's output without the loudness
-gain, the second renders with the gain that hits the target.
+"""Render the live chain over a whole recording, offline, with latency compensated, and write finished
+audio to files. Loudness is not part of this render: core/export_master.py sets it for the whole
+release after it.
 """
 import numpy as np
 import soundfile as sf
-import soxr
 
 from aud_2_sbd import constants
 from aud_2_sbd.core import export_dither, level_meter, live_chain, working_file
@@ -23,7 +21,8 @@ def measure(src, sr, live_settings, ctx=None, progress=None, block=1 << 15, incl
 
 
 def render(src, sr, live_settings, out_path, ctx=None, progress=None, block=1 << 15):
-    """Chain output, same length as src, latency removed, into a float32 memmap."""
+    """Chain output without the Loudness stage, same length as src, latency removed, into a float32 memmap."""
+    live_settings = dict(live_settings or {}, loudness={"enabled": False})
     latency = live_chain.measure_latency(live_settings, sr, ctx)
     chain = live_chain.build(live_settings, sr, ctx)
     frames, channels = src.shape
@@ -50,20 +49,14 @@ def render(src, sr, live_settings, out_path, ctx=None, progress=None, block=1 <<
     return working_file.finish(out, tmp, out_path)
 
 
-def write_file(rendered, sr, path, fmt, depth, out_sr=None, start=0, end=None, seed=0, block=1 << 18):
-    """Write frames [start, end) of a rendered memmap to FLAC or WAV, resampling and dithering."""
-    end = rendered.shape[0] if end is None else end
-    out_sr = out_sr or sr
+def write_file(audio, sr, path, fmt, depth, start=0, end=None, seed=0, block=1 << 18):
+    """Write frames [start, end) of finished audio (anything with a shape that slices to an array) to
+    FLAC or WAV. The dither comes from one seeded generator, so a rerun writes the same bits."""
+    end = audio.shape[0] if end is None else end
     rng = np.random.default_rng(seed)
-    resampler = soxr.ResampleStream(sr, out_sr, rendered.shape[1], dtype="float32", quality="VHQ") \
-        if out_sr != sr else None
-    with sf.SoundFile(path, "w", int(out_sr), rendered.shape[1], subtype=export_dither.subtype(fmt, depth),
-                      format=fmt) as f:
+    with sf.SoundFile(path, "w", int(sr), audio.shape[1], subtype=export_dither.subtype(fmt, depth), format=fmt) as f:
         for i in range(start, end, block):
-            x = np.asarray(rendered[i:min(i + block, end)], dtype=np.float32)
-            if resampler is not None:
-                x = resampler.resample_chunk(x, last=i + block >= end)
-            f.write(export_dither.apply(x, depth, rng, fmt))
+            f.write(export_dither.apply(np.asarray(audio[i:min(i + block, end)], dtype=np.float32), depth, rng, fmt))
     return path
 
 

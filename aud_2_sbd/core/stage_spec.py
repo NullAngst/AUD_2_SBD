@@ -11,7 +11,7 @@ class Param:
     key: str
     label: str
     default: object
-    kind: str = "float"            # float, int, bool, choice, text, file
+    kind: str = "float"            # float, int, bool, choice, text, file; data: kept, but no control for it
     minimum: float = 0.0
     maximum: float = 1.0
     step: float = 0.1
