@@ -44,8 +44,9 @@ LSP_LOAD_DEFAULTS = {LSP_MULTIBAND_COMPRESSOR: {"envelope_boost": "None"}}
 
 # Audio formats
 SOURCE_TYPES = ("SBD", "AUD", "Video", "Other")      # what the lineup and blend rules know about
-SOURCE_LABELS = ("SBD", "AUD", "PRO", "FM", "IEM (in-ear feed)", "AUD-board (open mics mixed at a desk)", "Video",
-                 "Matrix")                        # suggestions for the free-text type; anything typed is fine
+SOURCE_LABELS = ("AUD (audience recording)", "SBD (soundboard)", "PRO (professional recording)", "FM (radio broadcast)",
+                 "IEM (in-ear feed)", "AUD-board (open mics mixed at a desk)", "Video", "Matrix")
+# suggestions for the free-text type; anything typed is fine, and the report prints it as typed
 SOURCE_PRESETS = ("Cassette", "DAT", "Handheld recorder", "Phone or video")
 EXPORT_FORMATS = ("FLAC", "WAV")
 FLAC_DEPTHS = (16, 24)

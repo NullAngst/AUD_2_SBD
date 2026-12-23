@@ -399,7 +399,7 @@ def matrix_lines(project):
         if lay.get("enabled"):
             room = lay.get("mode") == "room"
             if room:
-                parts.append(f"Source {s['id']} {s['type']} as the room around it ({room_layer.describe(lay)}) and alone "
+                parts.append(f"Source {s['id']} {s['type']} as the room around it ({room_layer.describe({'level_db': lay.get('room_db', constants.ROOM_LEVEL_DB)})}) and alone "
                              f"where Source 1 has nothing")
                 continue
             parts.append(f"Source {s['id']} {s['type']} layered {lay.get('level_db', constants.LAYER_LEVEL_DB):.1f} dB "

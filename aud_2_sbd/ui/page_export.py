@@ -1,16 +1,19 @@
-"""Step 5, Export: tags first, then the tracks (with Verify each title), then the files to write.
+"""Step 5, Export: tags first, then the tracks (with Verify each title), the release and its artwork, the
+discs, the loudness, then the files to write.
 
 With Verify each title on, "Play next unverified" plays the first seconds of the next track whose
 title is not confirmed yet; correct the title if needed and press "Title is right". Export warns
 when titles are still unverified. Playback goes through the main window.
 """
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
                              QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import split_markers
+from aud_2_sbd.core import split_markers, stage_loudness, stage_registry
+from aud_2_sbd.ui.disc_panel import DiscPanel
+from aud_2_sbd.ui.release_panel import ReleasePanel
 from aud_2_sbd.ui.time_text import clock
 
 FIELDS = (("artist", "Artist"), ("date", "Date"), ("venue", "Venue"), ("location", "City, state/country"),
@@ -25,6 +28,7 @@ class ExportPage(QWidget):
     play_from = pyqtSignal(float, float)       # start s, seconds
     stop_playback = pyqtSignal()
     export = pyqtSignal()
+    check_loudness = pyqtSignal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -48,8 +52,9 @@ class ExportPage(QWidget):
         self.form = ExportForm(project, total_s)
         self.form.play_from.connect(self.play_from)
         self.form.stop_playback.connect(self.stop_playback)
+        self.form.check_loudness.connect(self.check_loudness)
         self.scroll.setWidget(self.form)
-        self.where.setText(f"Saves to {folder}, with a copy of the originals, a report .txt and SHA-256 sums." if folder else "")
+        self.where.setText(f"Saves to {folder}, with a report .txt and SHA-256 sums." if folder else "")
         n = len(self.form.rows) or 1
         self.label = f"Export {n} track{'s' if n > 1 else ''}" if self.form.rows else "Export the show"
 
@@ -61,6 +66,7 @@ class ExportPage(QWidget):
 class ExportForm(QWidget):
     play_from = pyqtSignal(float, float)       # start s, seconds
     stop_playback = pyqtSignal()
+    check_loudness = pyqtSignal(float)         # target
 
     def __init__(self, project, total_s, parent=None):
         super().__init__(parent)
@@ -138,6 +144,35 @@ class ExportForm(QWidget):
             tl.addWidget(QLabel("No splits: the show exports as one file. Add splits in Tracks."))
         lay.addWidget(tracks)
 
+        self.release = ReleasePanel(project)
+        lay.addWidget(self.release)
+        self.discs = DiscPanel(project, total_s)
+        self.discs.changed.connect(self._discs_changed)
+        lay.addWidget(self.discs)
+
+        loud = QGroupBox("Loudness")
+        ll = QHBoxLayout(loud)
+        now = stage_registry.values(project.get("live"), stage_loudness)
+        self.level_on = QCheckBox("One level for the whole release, toward")
+        self.level_on.setChecked(bool(now.get("enabled")))
+        self.target = QDoubleSpinBox()
+        self.target.setRange(*constants.LOUDNESS_RANGE_LUFS)
+        self.target.setSingleStep(0.5)
+        self.target.setSuffix(" LUFS")
+        self.target.setKeyboardTracking(False)
+        self.target.setValue(float(now["target_lufs"]))
+        self.level_on.toggled.connect(self.target.setEnabled)
+        self.target.setEnabled(self.level_on.isChecked())
+        check = QPushButton("See where it lands")
+        check.setToolTip("Measures the whole show. It stays under the target when the limiter would have to work too hard.")
+        check.clicked.connect(lambda: self.check_loudness.emit(self.target.value()))
+        self.lands = QLabel("")
+        self.lands.setWordWrap(True)
+        for w in (self.level_on, self.target, check):
+            ll.addWidget(w)
+        ll.addWidget(self.lands, 1)
+        lay.addWidget(loud)
+
         render = QGroupBox("Render")
         form = QFormLayout(render)
         self.name = QLineEdit(constants.DEFAULT_OUTPUT_NAME)
@@ -174,6 +209,7 @@ class ExportForm(QWidget):
         lay.addStretch(1)
         self.current = None
         self._refresh_count()
+        self._discs_changed()
 
     def _rows(self, markers):
         """One row per exported track. The stretch before the first marker counts when it is a track."""
@@ -190,6 +226,18 @@ class ExportForm(QWidget):
         for d in (constants.FLAC_DEPTHS if fmt == "FLAC" else constants.WAV_DEPTHS):
             self.depth.addItem("32-bit float" if d == 32 else f"{d}-bit", d)
         self.depth.setCurrentIndex(self.depth.count() - 1 if fmt == "FLAC" else 1)
+
+    def _discs_changed(self):
+        """CDs have one format, so its controls rest while they are on."""
+        on = self.discs.on.isChecked()
+        for w in (self.fmt, self.depth, self.rate):
+            w.setEnabled(not on)
+        if on:
+            self.splits.setChecked(True)
+        self.splits.setEnabled(not on)
+
+    def show_landing(self, text):
+        self.lands.setText(text)
 
     # verify walk
     def _unverified(self):
@@ -243,6 +291,9 @@ class ExportForm(QWidget):
     def ready(self):
         """True when it is fine to go ahead: titles verified, or the user says go anyway."""
         self.stop_playback.emit()
+        if self.discs.on.isChecked() and not self.discs.fits:
+            QMessageBox.information(self, "Export", self.discs.message.text() or "The discs do not fit.")
+            return False
         left = len(self._unverified())
         if self.verify.isChecked() and left:
             answer = QMessageBox.question(self, "Export", f"{left} track title{'s are' if left > 1 else ' is'} not "
@@ -253,9 +304,12 @@ class ExportForm(QWidget):
     # results
     def apply_to(self, project):
         """Tags, info options, track titles and verified flags back into the project."""
-        project["tags"] = {k: e.text().strip() for k, e in self.edits.items()}
+        project.setdefault("tags", {}).update({k: e.text().strip() for k, e in self.edits.items()})
         project["tags"]["notes"] = self.notes.toPlainText().strip()
         project["info"] = {"auto_lineage": self.auto_lineage.isChecked(), "auto_stages": self.auto_stages.isChecked()}
+        self.release.apply_to(project)
+        project["discs"] = self.discs.values()
+        project.setdefault("live", {}).setdefault("loudness", {}).update(enabled=self.level_on.isChecked(), target_lufs=self.target.value())
         project["splits_enabled"] = self.splits.isChecked()
         markers = project.setdefault("markers", [])
         for row in self.rows:
@@ -273,7 +327,7 @@ class ExportForm(QWidget):
         return {"name": self.name.text() or constants.DEFAULT_OUTPUT_NAME, "format": self.fmt.currentText(),
                 "depth": self.depth.currentData(), "sample_rate": self.rate.currentData(),
                 "full_show": self.full.isChecked(), "splits": self.splits.isChecked(),
-                "write_info": self.info.isChecked(), "adjusted": self.adjusted.isChecked()}
+                "write_info": self.info.isChecked(), "adjusted": self.adjusted.isChecked(), "discs": self.discs.on.isChecked()}
 
 
 def _ro(text):

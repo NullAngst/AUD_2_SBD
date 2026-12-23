@@ -31,11 +31,12 @@ def song_lists(project):
     return {s["id"]: set_builder.songs_of(s, matrix_job.file_lengths_s(project, s)) for s in project["sources"] if s.get("files")}
 
 
-def songs(project):
-    """The set's songs in running order, with the user's choices."""
+def songs(project, everything=False):
+    """(the set's songs in running order with the user's choices, every recording's song list). everything:
+    songs left out too."""
     lists = song_lists(project)
     dates = {s["id"]: s.get("show_date") for s in project["sources"]}
-    return set_builder.with_choices(project, set_builder.entries(project, lists), lists, dates), lists
+    return set_builder.with_choices(project, set_builder.entries(project, lists), lists, dates, everything), lists
 
 
 def unpaired(project):

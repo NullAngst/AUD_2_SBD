@@ -2,13 +2,17 @@
 and what it found, pick which recording sets the time, and set the blend.
 
 "Fix by hand" opens the two-lane timeline with sync pins for the rare stretch the automatic
-lineup cannot hear."""
+lineup cannot hear. With a different show in the project the page becomes the set's song grid instead
+(ui/set_panel.py)."""
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                              QPushButton, QVBoxLayout, QWidget)
 
 from aud_2_sbd import constants
+from aud_2_sbd.core import recording_card, room_layer
+from aud_2_sbd.jobs import matrix_job
 from aud_2_sbd.ui.drift_view import DriftView
+from aud_2_sbd.ui.set_panel import SetPanel
 from aud_2_sbd.ui.time_text import clock
 from aud_2_sbd.ui.value_slider import ValueSlider
 
@@ -26,6 +30,7 @@ class LineupPage(QWidget):
     play_at = pyqtSignal(float)
     steady_changed = pyqtSignal(object)          # source id, or None for the steadiest
     layer_changed = pyqtSignal(str, float, bool)  # layer key, value, final
+    layer_mode = pyqtSignal(str)                  # "under" or "room"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,8 +64,9 @@ class LineupPage(QWidget):
         self.which.currentIndexChanged.connect(lambda _: self._show_source())
         top.addWidget(self.which)
         sl.addLayout(top)
-        cap = QLabel("Tape speed against the timeline over the show: slow curves mean the speed wandered, flat means "
-                     "steady. Dashed lines are edits or audio lost at a file join, with how much of the show each loses.")
+        cap = QLabel("Speed against the timeline over the show: slow curves mean it wandered, flat means steady. Dashed lines "
+                     "are edits or audio lost at a file join, with how much of the show each loses. Shaded: crowd between songs, "
+                     "where two recordings from different spots never match.")
         cap.setWordWrap(True)
         cap.setEnabled(False)
         sl.addWidget(cap)
@@ -102,6 +108,19 @@ class LineupPage(QWidget):
         b.setWordWrap(True)
         b.setEnabled(False)
         gl.addWidget(b, 1, 0, 1, 2)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("The others go"))
+        self.mode = QComboBox()
+        self.mode.addItem("under the front", "under")
+        self.mode.addItem("around the front, as its room", "room")
+        self.mode.setToolTip("For a dry front with no room in it, like an in-ear feed: the other recording goes to the sides, a little late, "
+                             "with a small hall under everything.")
+        self.mode.currentIndexChanged.connect(lambda _: self.layer_mode.emit(self.mode.currentData()))
+        mode_row.addWidget(self.mode, 1)
+        gl.addLayout(mode_row, 5, 0, 1, 2)
+        self.room_hint = QLabel("")
+        self.room_hint.setWordWrap(True)
+        gl.addWidget(self.room_hint, 6, 0, 1, 2)
         lo, hi = constants.LAYER_LEVEL_RANGE_DB
         self.level = ValueSlider("Fill level under the front", lo, hi, 0.5, constants.LAYER_LEVEL_DB, unit="dB")
         self.width = ValueSlider("Fill width", 1.0, 2.0, 0.05, constants.LAYER_WIDTH, unit="x")
@@ -121,10 +140,23 @@ class LineupPage(QWidget):
         brow.addWidget(self.build)
         bl.addLayout(brow)
         lay.addWidget(self.body, 1)
+        self.set_panel = SetPanel()
+        lay.addWidget(self.set_panel, 1)
         self.project = None
+
+    def show_set(self, project, entries, maps, can_lower_vocal, ready):
+        """Different shows: the song grid takes the page."""
+        self.project = project
+        for w in (self.single, self.body, self.auto):
+            w.setVisible(False)
+        self.set_panel.setVisible(True)
+        self.heading.setText("Put the set together" + ("" if ready else " (needs building)"))
+        self.set_panel.show_set(project, entries, maps, can_lower_vocal)
 
     def set_project(self, project, blend_ready):
         self.project = project
+        self.set_panel.setVisible(False)
+        self.heading.setText("Line up the recordings")
         multi = bool(project and len(project["sources"]) > 1)
         self.single.setVisible(not multi)
         self.body.setVisible(multi)
@@ -153,6 +185,16 @@ class LineupPage(QWidget):
         self.level.set_value(lay.get("level_db", constants.LAYER_LEVEL_DB))
         self.width.set_value(lay.get("width", constants.LAYER_WIDTH))
         self.rise.set_value(lay.get("rise_db", constants.LAYER_RISE_DB))
+        room = lay.get("mode") == "room"
+        self.mode.blockSignals(True)
+        self.mode.setCurrentIndex(1 if room else 0)
+        self.mode.blockSignals(False)
+        lead = project["sources"][0]
+        dry = room_layer.offered((lead.get("card") or {}).get("correlation"), recording_card.is_in_ear(lead))
+        self.room_hint.setText("Recording 1 is dry, with next to no width of its own: \"around the front\" suits it." if dry and not room else "")
+        self.level.set_value(lay.get("room_db", constants.ROOM_LEVEL_DB) if room else lay.get("level_db", constants.LAYER_LEVEL_DB))
+        for w in (self.width, self.rise):
+            w.setEnabled(not room)
         self.blend_state.setText("The blend is up to date." if blend_ready else
                                  "The blend needs building (Next builds it too).")
         self._show_source()
@@ -167,8 +209,9 @@ class LineupPage(QWidget):
         if not src.get("runs"):
             self.status.setText(f"Recording {sid} is not lined up yet.")
         elif drift.get("method") == "spectral":
-            self.status.setText(f"Recording {sid}: lined up, {drift.get('confident_pct', 0):.0f}% of the show "
-                                f"checked and holding.")
+            self.status.setText(f"Recording {sid}: lined up, {drift.get('confident_pct', 0):.0f}% of the music "
+                                f"checked and holding." + (f" {drift['crowd_min']:g} min of crowd noise between songs, not matched "
+                                                           f"(expected)." if drift.get("crowd_min") else ""))
         else:
             self.status.setText(f"Recording {sid}: placed. Line up automatically to follow it through the show.")
         self.edits.clear()
@@ -201,8 +244,7 @@ class LineupPage(QWidget):
         ms = self.project.get("matrix_settings", {})
         if ms.get("master_gaps_by") != sid:
             return []
-        sr = self.project["sample_rate"]
-        lengths = [f["frames"] / sr for f in self.project["sources"][0]["files"]]
+        lengths = matrix_job.file_lengths_s(self.project, self.project["sources"][0])
         out, pos = [], 0.0
         for k, g in enumerate(ms.get("master_gaps", [])):
             pos += lengths[k]

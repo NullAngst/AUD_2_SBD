@@ -76,8 +76,9 @@ def entries(project, lists):
     return out
 
 
-def with_choices(project, found, lists, dates=None):
-    """The entries with the user's choices filled in: lead, playback, own_version, skip; in running order."""
+def with_choices(project, found, lists, dates=None, everything=False):
+    """The entries with the user's choices filled in: lead, playback, own_version, skip; in running order.
+    everything: songs left out of the set too, for the page."""
     s = settings(project)
     out = []
     for e in found:
@@ -89,7 +90,7 @@ def with_choices(project, found, lists, dates=None):
         songs = lists[lead]
         e.update(index=i, next_index=i + 1, slot=i / max(len(songs) - 1, 1), **{"from": songs[i]["from"], "to": songs[i]["to"]})
         out.append(e)
-    out = [e for e in out if not e["skip"]]
+    out = [e for e in out if everything or not e["skip"]]
     if s["order"] == "slot":
         out.sort(key=lambda e: (round(e["slot"], 2), str((dates or {}).get(e["lead"]) or "9")))
     elif s["order"] == "manual" and s["order_list"]:
