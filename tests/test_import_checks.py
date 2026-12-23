@@ -88,17 +88,17 @@ def test_cards_name_what_is_wrong():
 
 
 def test_dates():
-    assert date_check.readings("2024-06-15 Hall") == [{"2024-06-15"}]
-    assert date_check.readings("Hall 15.06.2024") == [{"2024-06-15"}]
-    assert date_check.readings("06-15-2024") == [{"2024-06-15"}] and date_check.readings("20240615") == [{"2024-06-15"}]
-    assert date_check.ambiguous("05-06-2024") == [["2024-05-06", "2024-06-05"]]
-    assert date_check.mismatches("2024-06-15", [("folder", "Hall 2024-06-16")]) == [("folder", ["2024-06-16"])]
-    assert not date_check.mismatches("2024-06-05", [("folder", "Hall 05-06-2024")])
-    project = {"name": "p", "tags": {"date": "2024-06-15"}, "sources": [
-        {"id": 1, "files": [{"original": "a.flac", "folder": "Band 2024-06-16 Hall"}]},
-        {"id": 2, "files": [{"original": "b.flac", "folder": "x"}], "show_date": "2024-06-14"}]}
+    assert date_check.readings("2001-06-15 Hall") == [{"2001-06-15"}]
+    assert date_check.readings("Hall 15.06.2001") == [{"2001-06-15"}]
+    assert date_check.readings("06-15-2001") == [{"2001-06-15"}] and date_check.readings("20010615") == [{"2001-06-15"}]
+    assert date_check.ambiguous("05-06-2001") == [["2001-05-06", "2001-06-05"]]
+    assert date_check.mismatches("2001-06-15", [("folder", "Hall 2001-06-16")]) == [("folder", ["2001-06-16"])]
+    assert not date_check.mismatches("2001-06-05", [("folder", "Hall 05-06-2001")])
+    project = {"name": "p", "tags": {"date": "2001-06-15"}, "sources": [
+        {"id": 1, "files": [{"original": "a.flac", "folder": "Band 2001-06-16 Hall"}]},
+        {"id": 2, "files": [{"original": "b.flac", "folder": "x"}], "show_date": "2001-06-14"}]}
     text = " ".join(date_check.warnings(project))
-    assert "2024-06-16" in text and "marked as the same show" in text
+    assert "2001-06-16" in text and "marked as the same show" in text
 
 
 def test_labels_drive_the_rules():
