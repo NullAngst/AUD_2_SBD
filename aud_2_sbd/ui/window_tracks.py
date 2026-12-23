@@ -142,6 +142,7 @@ class TracksPart:
             self.engine.update_stage(live, "release_eq", self.project["sample_rate"], {})
             self._refresh_chain_list()
             self._end_edit()
+            self._refresh_cleanup_controls()
 
     def _refresh_release_eq(self):
         self.cleanup_page.eq.release.set_values(stage_registry.values(self.project.get("live"), stage_release_eq),

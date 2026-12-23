@@ -172,6 +172,7 @@ class TracksPage(QWidget):
         self.row_marker = ([None] if self.lead else []) + order
         segs = split_markers.segments(markers, total_s) if total_s > 0 else []
         self.table.blockSignals(True)
+        self.table.setRowCount(0)                # drops the old Hear split buttons with their rows
         self.table.setRowCount(len(segs))
         for r, (start, end, number, title) in enumerate(segs):
             for c, text in enumerate((f"{number:02d}", title, clock(start), clock(end - start))):

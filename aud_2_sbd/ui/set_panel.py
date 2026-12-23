@@ -39,6 +39,7 @@ class SetPanel(QWidget):
         self.match.clicked.connect(self.measure)
         top.addWidget(self.match)
         self.lists = QComboBox()
+        self.lists.setMinimumWidth(220)
         self.lists.activated.connect(self._open_list)
         top.addWidget(self.lists)
         names = QPushButton("Renames")
@@ -107,7 +108,7 @@ class SetPanel(QWidget):
         self.filling = True
         self.project, self.entries = project, entries
         s = set_builder.settings(project)
-        names = track_coverage.labels(project)
+        names = {src["id"]: track_coverage.short_label(src) for src in project["sources"]}
         ids = [src["id"] for src in project["sources"]]
         self.lists.clear()
         self.lists.addItem("Songs of...", None)

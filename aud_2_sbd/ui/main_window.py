@@ -891,7 +891,9 @@ class MainWindow(RecordingsPart, SetPart, TracksPart, QMainWindow):
         goals = self.project.get("goals") or {}
         custom = {k for k, v in goals.items() if goal_controls.is_custom(k, v, live, repair)}
         self.cleanup_page.goals.set_values(goals, custom)
-        self.cleanup_page.listen.note.setText("Changed: " + (goal_controls.summary(goals) or
+        eq_on = bool((live.get("release_eq") or {}).get("enabled"))
+        changed = ", ".join(x for x in (goal_controls.summary(goals), "release EQ" if eq_on else "") if x)
+        self.cleanup_page.listen.note.setText("Changed: " + (changed or
                                                              "nothing yet, so Cleaned sounds exactly like Original."))
         self.cleanup_page.eq.graphic.set_values(stage_registry.values(live, stage_graphic_eq))
         self._sync_eq_handles(self._eq_values())

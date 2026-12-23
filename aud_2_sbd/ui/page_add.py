@@ -185,10 +185,10 @@ class RecordingCard(QFrame):
         row.addWidget(weight)
         lay.addLayout(row)
         row = QHBoxLayout()
-        for text, signal in (("Add more files (next disc)", self.add_disc), ("Repairs", self.repairs), ("Songs", self.songs),
-                             ("Pitch per file", self.pitch)):
-            if signal is self.pitch and number == 1:
-                continue
+        actions = [("Add more files (next disc)", self.add_disc), ("Repairs", self.repairs), ("Songs", self.songs)]
+        if number > 1:
+            actions.append(("Pitch per file", self.pitch))
+        for text, signal in actions:
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, s=signal: s.emit(src["id"]))
             row.addWidget(b)
