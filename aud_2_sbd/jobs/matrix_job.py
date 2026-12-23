@@ -283,8 +283,10 @@ def place_with_gaps(ctx, project_folder, project, source_id, app_settings):
     return project_store.source(project, source_id)["placements"]
 
 
-def build(ctx, project_folder, project, app_settings):
-    """Retime everything on the steady clock, warp each source, blend. Returns paths and per-source info."""
+def build(ctx, project_folder, project, app_settings, need_sources=False):
+    """Retime everything on the steady clock, warp each source, blend. Returns paths and per-source info.
+    A blend that is already there is reused; need_sources renders the warped recordings anyway (the
+    Adjusted copies are made from them)."""
     sr = project["sample_rate"]
     ms = project["matrix_settings"]
     srcs = [project["sources"][0]] + [s for s in project["sources"][1:] if s.get("confirmed") and s.get("runs")]
@@ -303,6 +305,8 @@ def build(ctx, project_folder, project, app_settings):
     ms["steady_source"] = srcs[steady]["id"]
     ms["steadiness"] = scores
     ms["final_runs"] = final
+    ms["final_sources"] = [s["id"] for s in srcs]
+    ms.pop("coverage", None)
     total = matrix_warp.timeline_frames(final, sr, extra_s=1.0)
 
     cache = project_store.cache_dir(project_folder)
@@ -313,6 +317,11 @@ def build(ctx, project_folder, project, app_settings):
                                       for s in srcs]], default=str, sort_keys=True).encode()).hexdigest()[:20]
     out_path = cache / f"matrix_{key}.npy"
     blend_sources = []
+    if out_path.exists() and not need_sources:
+        ms["output"], ms["start_shift_s"] = str(out_path), start_shift
+        project_store.save(project_folder, project)
+        ctx.progress(1.0)
+        return {"output": str(out_path), "sources": None, "steady_index": steady}
     n = len(srcs)
     for i, (s, runs) in enumerate(zip(srcs, final)):
         ctx.status(f"Warping Source {s['id']}")

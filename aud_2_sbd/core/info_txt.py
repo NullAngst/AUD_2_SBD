@@ -45,7 +45,7 @@ def banner(text):
 
 
 def disc_header(n, disc):
-    parts = [p for p in (disc.get("venue"), disc.get("city"), disc.get("region"), disc.get("date")) if p]
+    parts = [p for p in (disc.get("subtitle"), disc.get("venue"), disc.get("city"), disc.get("region"), disc.get("date")) if p]
     return f"Disc {n}: " + ", ".join(parts) if parts else f"Disc {n}"
 
 
@@ -104,6 +104,10 @@ def render(tags, discs, fmt_label, lineage="", notes_lines=(), whole=None):
                                  f"Track{'s' if n_tracks != 1 else ''}"))
     if lineage:
         out.append(field("Lineage", lineage))
+    for label, key in (("Label", "label"), ("Catalogue number", "catalognumber"), ("Tour", "tour"), ("Support", "support"),
+                       ("Occasion", "occasion"), ("Released", "releasedate")):
+        if tags.get(key):
+            out.append(field(label, tags[key]))
     out += [field("Runtime", runtime), ""]
     out += banner("Tracklisting")
     for i, d in enumerate(discs, start=1):
@@ -132,11 +136,13 @@ def lineage_line(project, fmt, depth, sr, user_lineage=""):
     """The user's lineage, then what this app did, ending at the output format."""
     srcs = project["sources"]
     if project.get("matrix"):
-        what = "Matrix of " + " + ".join(f"Source {s['id']} {s['type']}" for s in srcs)
+        what = "Matrix of " + " + ".join(f"Source {s['id']} {s.get('label') or s['type']}" for s in srcs)
     else:
-        what = srcs[0]["type"] if srcs else "Source"
+        what = (srcs[0].get("label") or srcs[0]["type"]) if srcs else "Source"
     head = user_lineage.strip() or what
-    return f"{head} -> {constants.APP_NAME} -> {fmt} {depth}-bit / {sr / 1000:g} kHz"
+    native = project.get("sample_rate") or sr
+    rate = f" -> {native / 1000:g} kHz to {sr / 1000:g} kHz (soxr VHQ)" if native != sr else ""
+    return f"{head} -> {constants.APP_NAME}{rate} -> {fmt} {depth}-bit / {sr / 1000:g} kHz"
 
 
 def describe_stage(spec, values):

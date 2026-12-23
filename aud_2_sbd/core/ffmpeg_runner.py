@@ -44,6 +44,7 @@ def audio_stream_info(path):
         "channels": int(s.get("channels", 2)),
         "codec": s.get("codec_name", ""),
         "bits": int(s.get("bits_per_raw_sample") or s.get("bits_per_sample") or 0),
+        "bit_rate": int(float(s.get("bit_rate") or info.get("format", {}).get("bit_rate") or 0) / 1000 + 0.5),
         "duration": duration,
         "has_video": video,
         "tags": {k.lower(): v for k, v in (info.get("format", {}).get("tags") or {}).items()},
