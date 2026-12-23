@@ -1,12 +1,13 @@
 """Two performances of the same songs: beat map, click lock, room layer, joins, and a whole set."""
 import json
+import sys
 
 import numpy as np
 import pytest
 import soundfile as sf
 
 from aud_2_sbd import constants
-from aud_2_sbd.core import (beat_map, click_lock, project_store, room_layer, set_builder, set_joins, song_pair)
+from aud_2_sbd.core import (beat_map, click_lock, project_store, room_layer, set_builder, set_joins, song_pair, stage_stems)
 from aud_2_sbd.jobs import beat_map_job, export_job, import_job, job_runner, matrix_job, set_job
 
 SR = 44100
@@ -239,3 +240,34 @@ def test_a_template_from_late_copies_rebuilds_on_the_originals(home):
     # the originals of both nights start on the grid, so the right shift is a whole number of beats: 0
     assert abs(pair["parts"][0]["offset"] + pair["b_from"]) < 0.005
     assert abs(before["alpha|1|2"]["parts"][0]["offset"] + before["alpha|1|2"]["b_from"] - 0.025) < 0.005
+
+
+FAKE_DEMUCS = '''
+import sys
+from pathlib import Path
+import numpy as np, soundfile as sf, soxr
+args = sys.argv[1:]
+x, sr = sf.read(args[-1], dtype="float32", always_2d=True)
+y = soxr.resample(x, sr, 44100)                                  # Demucs answers at its own rate
+out = Path(args[args.index("-o") + 1]) / args[args.index("-n") + 1] / Path(args[-1]).stem
+out.mkdir(parents=True)
+for stem in ("drums", "bass", "other", "vocals"):
+    sf.write(out / f"{stem}.wav", y if stem == "vocals" else y * 0, 44100, subtype="FLOAT")
+'''
+
+
+def test_singer_turned_down_through_demucs(tmp_path, monkeypatch):
+    """Both ways to Demucs, with a stand-in that calls everything the vocal."""
+    sr, n = 48000, 48000 * 30
+    voice = (np.sin(2 * np.pi * 440 * np.arange(n) / sr) * 0.2).astype(np.float32)
+    np.save(tmp_path / "in.npy", np.stack([voice, voice], 1))
+    (tmp_path / "fake.py").write_text(FAKE_DEMUCS)
+    cfg = {"mode": "external", "command": f"{sys.executable} {tmp_path / 'fake.py'}"}
+    stage_stems.lower_centre_vocal(tmp_path / "in.npy", tmp_path / "out.npy", sr, cfg)
+    down = np.load(tmp_path / "out.npy")
+    middle = slice(sr, n - sr)
+    assert down.shape == (n, 2) and abs(20 * np.log10(np.abs(down[middle]).max() / 0.2) - constants.ROOM_VOCAL_DB) < 0.3
+    monkeypatch.setattr(stage_stems, "_separate", lambda block, rate, name: ({"vocals": np.asarray(block).T}, rate))
+    block = np.stack([voice, voice], 1)[:sr * 5]
+    inside = stage_stems.process_centre_vocal(block, sr, {}, {})
+    assert abs(20 * np.log10(np.abs(inside).max() / 0.2) - constants.ROOM_VOCAL_DB) < 0.3
